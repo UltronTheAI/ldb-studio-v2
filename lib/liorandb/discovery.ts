@@ -8,6 +8,7 @@ import {
   type TenantAllocation,
 } from "@liorandb/driver";
 import { AssignedDatabaseUnavailableError } from "./errors";
+import { getStudioPrincipal } from "./principal";
 
 export type DatabaseScope = "explicit" | "allocated" | "cluster" | "unselected";
 
@@ -279,7 +280,7 @@ export async function resolveDatabaseContext(
   explicitDatabase?: string,
 ): Promise<DatabaseResolution> {
   const requestedDatabase = explicitDatabase?.trim();
-  const principal = await client.me();
+  const principal = await getStudioPrincipal(client);
   const allocation = await getTenantAllocation(client);
   const isFreeSharedHosting = Boolean(allocation) || isTenantPrincipal(principal);
   const permissionState = await getEffectivePermissionGrants(client, principal);

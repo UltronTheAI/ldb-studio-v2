@@ -15,6 +15,8 @@ import {
   validateConnectionTarget,
   sanitizeConnectionString,
   parseAndClassifyConnection,
+  isLocalAllowedByEnv,
+  isLocalModeActive,
 } from "../lib/liorandb/connection";
 
 import {
@@ -25,6 +27,29 @@ import {
 } from "../lib/liorandb/errors";
 
 describe("LioranDB Studio Connection Architecture & Target Classification", () => {
+  describe("Local environment mode", () => {
+    it("allows loopback targets when LOCAL=true", () => {
+      const previousLocal = process.env.LOCAL;
+      const previousLowercaseLocal = process.env.local;
+
+      try {
+        process.env.LOCAL = "true";
+        delete process.env.local;
+
+        assert.equal(isLocalModeActive(), true);
+        assert.equal(isLocalAllowedByEnv(), true);
+        assert.doesNotThrow(() =>
+          validateConnectionTarget("liorandb://127.0.0.1:27018/"),
+        );
+      } finally {
+        if (previousLocal === undefined) delete process.env.LOCAL;
+        else process.env.LOCAL = previousLocal;
+        if (previousLowercaseLocal === undefined) delete process.env.local;
+        else process.env.local = previousLowercaseLocal;
+      }
+    });
+  });
+
   describe("Target Classification", () => {
     it("classifies 127.0.0.1 as local-loopback", () => {
       assert.equal(isLoopbackHost("127.0.0.1"), true);

@@ -106,7 +106,7 @@ export function classifyConnectionTarget(host: string): ConnectionTargetType {
 }
 
 export function isLocalModeActive(): boolean {
-  const localVal = (process.env.LOCAL ?? process.env.NEXT_PUBLIC_LOCAL)
+  const localVal = (process.env.LOCAL ?? process.env.local ?? process.env.NEXT_PUBLIC_LOCAL)
     ?.replace(/^["']|["']$/g, "")
     .trim()
     .toLowerCase();

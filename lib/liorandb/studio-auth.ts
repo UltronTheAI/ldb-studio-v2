@@ -2,6 +2,7 @@ import { withLioranClient } from "./client";
 import { validateConnectionTarget } from "./connection";
 import { mapStudioError, type StudioErrorDescriptor } from "./errors";
 import type { StudioHandoffStage } from "./handoff";
+import { getStudioPrincipal } from "./principal";
 import {
   createStudioSession,
   destroyStudioSession,
@@ -74,7 +75,7 @@ export async function establishStudioSession(connectionUri: string): Promise<Stu
 
   let principal;
   try {
-    principal = await withLioranClient(rawUri, async (client) => client.me());
+    principal = await withLioranClient(rawUri, async (client) => getStudioPrincipal(client));
   } catch (error) {
     const mapped = mapStudioError(error);
     const authenticationRejected =

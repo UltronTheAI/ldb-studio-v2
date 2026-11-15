@@ -38,6 +38,7 @@ import { withLioranClient } from "@/lib/liorandb/client";
 import { getSanitizedConnectionMetadata, isLocalModeActive } from "@/lib/liorandb/connection";
 import { resolveDatabaseContext } from "@/lib/liorandb/discovery";
 import { mapStudioError } from "@/lib/liorandb/errors";
+import { getStudioPrincipal } from "@/lib/liorandb/principal";
 import {
   prettyJson,
   syntaxHighlightJson,
@@ -246,7 +247,7 @@ async function loadStudioData(
     const data: StudioData = {
       ...empty,
       diagnostics,
-      principal: await client.me(),
+      principal: await getStudioPrincipal(client),
     };
 
     try {
@@ -1265,7 +1266,7 @@ export default async function Home({ searchParams }: PageProps) {
   let loadErrorMessage = "";
   try {
     initialContext = await withLioranClient(session.connectionUri, async (client) => {
-      const principal = await client.me();
+      const principal = await getStudioPrincipal(client);
       const requestedDatabase = session.metadata.database ?? undefined;
       let scopedDatabase = requestedDatabase;
       let databases: string[] = [];
