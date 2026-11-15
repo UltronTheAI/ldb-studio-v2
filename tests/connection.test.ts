@@ -15,6 +15,7 @@ import {
   validateConnectionTarget,
   sanitizeConnectionString,
   parseAndClassifyConnection,
+  normalizeConnectionUri,
   isLocalAllowedByEnv,
   isLocalModeActive,
 } from "../lib/liorandb/connection";
@@ -103,6 +104,23 @@ describe("LioranDB Studio Connection Architecture & Target Classification", () =
   });
 
   describe("URI Parsing & Metadata Extraction", () => {
+    it("normalizes the legacy username@password:host:port layout", () => {
+      const legacyUri =
+        "liorandb://admin@K7mQ9vR2xT6nP4wY8bH3cF5jL1sD0zAa:127.0.0.1:27018/";
+      const normalized = normalizeConnectionUri(legacyUri);
+      const { parsed, targetType } = parseAndClassifyConnection(legacyUri);
+
+      assert.equal(
+        normalized,
+        "liorandb://admin:K7mQ9vR2xT6nP4wY8bH3cF5jL1sD0zAa@127.0.0.1:27018/",
+      );
+      assert.equal(parsed.username, "admin");
+      assert.equal(parsed.password, "K7mQ9vR2xT6nP4wY8bH3cF5jL1sD0zAa");
+      assert.equal(parsed.host, "127.0.0.1");
+      assert.equal(parsed.port, 27018);
+      assert.equal(targetType, "local-loopback");
+    });
+
     it("handles percent-encoded passwords with special characters", () => {
       const uri = "liorandb://admin:N8v%40K3m%21T7q%23X2pL@127.0.0.1:27018/default";
       const { parsed, targetType, isLocal } = parseAndClassifyConnection(uri);

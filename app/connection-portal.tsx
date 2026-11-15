@@ -58,8 +58,15 @@ const LEGACY_STORAGE_KEYS = [
 ];
 
 function sanitizeConnectionUriForStorage(uri: string): string {
+  const legacyMatch = uri.match(
+    /^(liorandb(?:\+https?)?:\/\/)([^@/?#]+)@([^:/?#]+):([^:/?#]+):(\d+)(.*)$/i,
+  );
+  const normalizedUri = legacyMatch
+    ? `${legacyMatch[1]}${legacyMatch[2]}:${legacyMatch[3]}@${legacyMatch[4]}:${legacyMatch[5]}${legacyMatch[6]}`
+    : uri;
+
   try {
-    const parsed = new URL(uri);
+    const parsed = new URL(normalizedUri);
     parsed.password = "";
     return parsed.toString();
   } catch {

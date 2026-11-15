@@ -7,7 +7,7 @@ import {
   TlsError,
   type TransportResponseDiagnostics,
 } from "@liorandb/driver";
-import { validateConnectionTarget } from "./connection";
+import { normalizeConnectionUri, validateConnectionTarget } from "./connection";
 
 export interface DiagnosticEvent {
   readonly durationMs: number;
@@ -81,8 +81,9 @@ async function initializePooledClient(
     }
   }
 
-  validateConnectionTarget(connectionUri, options);
-  const client = new LioranDBClient(connectionUri, {
+  const normalizedConnectionUri = normalizeConnectionUri(connectionUri);
+  validateConnectionTarget(normalizedConnectionUri, options);
+  const client = new LioranDBClient(normalizedConnectionUri, {
     logoutOnClose: false,
     transport: "grpc",
     allowHttpFallback: false,
@@ -171,9 +172,10 @@ export async function createLioranClient(
   options?: { readonly allowLocal?: boolean },
 ): Promise<LioranDBClient> {
   // Validate the target address before attempting any network connection
-  validateConnectionTarget(connectionUri, options);
+  const normalizedConnectionUri = normalizeConnectionUri(connectionUri);
+  validateConnectionTarget(normalizedConnectionUri, options);
 
-  const client = new LioranDBClient(connectionUri, {
+  const client = new LioranDBClient(normalizedConnectionUri, {
     logoutOnClose: false,
     transport: "grpc",
     allowHttpFallback: false,

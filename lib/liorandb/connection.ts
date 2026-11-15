@@ -23,6 +23,54 @@ export interface SanitizedConnectionMetadata {
   readonly isLocal: boolean;
 }
 
+/**
+ * Accept the older local URI layout `user@password:host:port` and normalize
+ * it to the driver format `user:password@host:port`.
+ */
+export function normalizeConnectionUri(connectionUri: string): string {
+  const trimmed = connectionUri.trim();
+  const schemeMatch = trimmed.match(/^(liorandb(?:\+https?)?):\/\//i);
+  if (!schemeMatch) {
+    return trimmed;
+  }
+
+  const authorityStart = schemeMatch[0].length;
+  const suffixStart = trimmed.slice(authorityStart).search(/[/?#]/);
+  const authorityEnd = suffixStart < 0 ? trimmed.length : authorityStart + suffixStart;
+  const authority = trimmed.slice(authorityStart, authorityEnd);
+  const suffix = trimmed.slice(authorityEnd);
+  const atIndex = authority.indexOf("@");
+
+  if (atIndex <= 0) {
+    return trimmed;
+  }
+
+  const username = authority.slice(0, atIndex);
+  const legacyAuthority = authority.slice(atIndex + 1);
+  const passwordSeparator = legacyAuthority.indexOf(":");
+  const portSeparator = legacyAuthority.lastIndexOf(":");
+
+  // A standard URI has the colon before `@`; only rewrite the requested
+  // `username@password:host:port` layout.
+  if (
+    username.includes(":") ||
+    passwordSeparator <= 0 ||
+    portSeparator <= passwordSeparator + 1 ||
+    portSeparator === legacyAuthority.length - 1
+  ) {
+    return trimmed;
+  }
+
+  const password = legacyAuthority.slice(0, passwordSeparator);
+  const host = legacyAuthority.slice(passwordSeparator + 1, portSeparator);
+  const port = legacyAuthority.slice(portSeparator + 1);
+  if (!host || !/^\d+$/.test(port)) {
+    return trimmed;
+  }
+
+  return `${trimmed.slice(0, authorityStart)}${username}:${password}@${host}:${port}${suffix}`;
+}
+
 export function trimIpv6Brackets(host: string): string {
   if (host.startsWith("[") && host.endsWith("]")) {
     return host.slice(1, -1);
@@ -151,14 +199,15 @@ export function shouldBlockLocalhostInCurrentEnvironment(): boolean {
 }
 
 export function sanitizeConnectionString(connectionString: string): string {
+  const normalized = normalizeConnectionUri(connectionString);
   try {
-    const parsed = new URL(connectionString);
+    const parsed = new URL(normalized);
     if (parsed.password) {
       parsed.password = "***";
     }
     return parsed.toString();
   } catch {
-    return connectionString.replace(/:\/\/([^:@\s]+):([^@\s]+)@/g, "://$1:***@");
+    return normalized.replace(/:\/\/([^:@\s]+):([^@\s]+)@/g, "://$1:***@");
   }
 }
 
@@ -167,7 +216,7 @@ export function parseAndClassifyConnection(connectionUri: string): {
   targetType: ConnectionTargetType;
   isLocal: boolean;
 } {
-  const parsed = parseConnectionString(connectionUri, {
+  const parsed = parseConnectionString(normalizeConnectionUri(connectionUri), {
     transport: "grpc",
     allowHttpFallback: false,
   });
@@ -198,9 +247,10 @@ export function validateConnectionTarget(
   connectionUri: string,
   options?: { readonly allowLocal?: boolean },
 ): SanitizedConnectionMetadata {
+  const normalizedConnectionUri = normalizeConnectionUri(connectionUri);
   // Check if URI explicitly specifies non-gRPC transport or HTTP fallback
   try {
-    const rawUrl = new URL(connectionUri);
+    const rawUrl = new URL(normalizedConnectionUri);
     const requestedTransport = rawUrl.searchParams.get("transport");
     if (requestedTransport && requestedTransport.toLowerCase() !== "grpc") {
       throw new ConfigurationError(
@@ -219,7 +269,7 @@ export function validateConnectionTarget(
     }
   }
 
-  const metadata = getSanitizedConnectionMetadata(connectionUri);
+  const metadata = getSanitizedConnectionMetadata(normalizedConnectionUri);
 
   if (metadata.targetType === "cloud-metadata") {
     throw new ProhibitedTargetError(metadata.host);
