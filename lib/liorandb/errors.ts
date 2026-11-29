@@ -20,6 +20,7 @@ import {
   TlsError,
   ValidationError,
 } from "@liorandb/driver";
+import { ConnectionUriSyntaxError } from "../studio/url-utils";
 
 export class LocalTargetNotReachableError extends Error {
   readonly code = "LDB_LOCAL_TARGET_HOSTED_STUDIO";
@@ -235,6 +236,14 @@ export function redactMessage(message: string): string {
 }
 
 export function mapStudioError(error: unknown): StudioErrorDescriptor {
+  if (error instanceof ConnectionUriSyntaxError) {
+    return {
+      title: "Invalid connection credential encoding",
+      message: error.message,
+      code: error.code,
+    };
+  }
+
   if (error instanceof DatabaseScopeVerificationError) {
     const original = error.originalError && typeof error.originalError === "object"
       ? error.originalError as Record<string, unknown>

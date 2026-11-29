@@ -4,7 +4,7 @@ import {
   type Principal,
 } from "@liorandb/driver";
 import { withLioranClient } from "./client";
-import { normalizeConnectionUri, validateConnectionTarget } from "./connection";
+import { canonicalizeConnectionUri, validateConnectionTarget } from "./connection";
 import {
   DatabaseScopeVerificationError,
   emitStudioDiagnostic,
@@ -373,7 +373,7 @@ export async function establishStudioSession(
   let rawUri: string;
   const normalizationStartedAt = Date.now();
   try {
-    rawUri = normalizeConnectionUri(connectionUri);
+    rawUri = canonicalizeConnectionUri(connectionUri);
     emitStudioDiagnostic({
       stage: "URI_NORMALIZATION",
       success: true,

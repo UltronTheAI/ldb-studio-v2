@@ -5,7 +5,7 @@ import {
   type ImmutableMongoClientConfig,
 } from "@liorandb/driver";
 import { LocalTargetNotReachableError, ProhibitedTargetError } from "./errors";
-import { decodeConnectionParam } from "../studio/url-utils";
+import { normalizeConnectionUriSyntax } from "../studio/url-utils";
 
 export type ConnectionTargetType =
   | "local-loopback"
@@ -56,58 +56,34 @@ function normalizeAuthenticationEndpoint(connectionUri: string): string {
  * it to the driver format `user:password@host:port`.
  */
 export function normalizeConnectionUri(connectionUri: string): string {
-  let trimmed = connectionUri.trim();
-  // Dashboard builders may serialize the complete URI for transport through
-  // JSON or a URL. Decode only until the scheme is visible; credential
-  // percent-encoding after the scheme remains untouched for the driver.
-  if (!/^[a-zA-Z0-9+.-]+:\/\//i.test(trimmed)) {
-    const decoded = decodeConnectionParam(trimmed);
-    if (/^[a-zA-Z0-9+.-]+:\/\//i.test(decoded)) {
-      trimmed = decoded;
-    }
-  }
-  const schemeMatch = trimmed.match(/^(liorandb(?:\+https?)?):\/\//i);
-  if (!schemeMatch) {
-    return normalizeAuthenticationEndpoint(trimmed);
-  }
+  return normalizeAuthenticationEndpoint(normalizeConnectionUriSyntax(connectionUri));
+}
 
-  const authorityStart = schemeMatch[0].length;
-  const suffixStart = trimmed.slice(authorityStart).search(/[/?#]/);
-  const authorityEnd = suffixStart < 0 ? trimmed.length : authorityStart + suffixStart;
-  const authority = trimmed.slice(authorityStart, authorityEnd);
-  const suffix = trimmed.slice(authorityEnd);
-  const atIndex = authority.indexOf("@");
+export function parseStudioConnectionUri(
+  connectionUri: string,
+  overrides?: Parameters<typeof parseConnectionString>[1],
+): { readonly uri: string; readonly parsed: ImmutableMongoClientConfig } {
+  const normalized = normalizeConnectionUri(connectionUri);
+  const parsed = parseConnectionString(normalized, overrides);
 
-  if (atIndex <= 0) {
-    return normalizeAuthenticationEndpoint(trimmed);
-  }
+  // Canonicalize credentials after the driver's one decode pass. Plain `$`,
+  // spaces and literal `+` therefore become equivalent to their encoded form,
+  // while `%2524` remains `%24` and is never decoded a second time.
+  const canonicalUrl = new URL(normalized);
+  if (parsed.username !== undefined) canonicalUrl.username = parsed.username;
+  if (parsed.password !== undefined) canonicalUrl.password = parsed.password;
+  const canonicalUri = normalizeAuthenticationEndpoint(canonicalUrl.toString());
+  return {
+    uri: canonicalUri,
+    parsed: parseConnectionString(canonicalUri, overrides),
+  };
+}
 
-  const username = authority.slice(0, atIndex);
-  const legacyAuthority = authority.slice(atIndex + 1);
-  const passwordSeparator = legacyAuthority.indexOf(":");
-  const portSeparator = legacyAuthority.lastIndexOf(":");
-
-  // A standard URI has the colon before `@`; only rewrite the requested
-  // `username@password:host:port` layout.
-  if (
-    username.includes(":") ||
-    passwordSeparator <= 0 ||
-    portSeparator <= passwordSeparator + 1 ||
-    portSeparator === legacyAuthority.length - 1
-  ) {
-    return normalizeAuthenticationEndpoint(trimmed);
-  }
-
-  const password = legacyAuthority.slice(0, passwordSeparator);
-  const host = legacyAuthority.slice(passwordSeparator + 1, portSeparator);
-  const port = legacyAuthority.slice(portSeparator + 1);
-  if (!host || !/^\d+$/.test(port)) {
-    return normalizeAuthenticationEndpoint(trimmed);
-  }
-
-  return normalizeAuthenticationEndpoint(
-    `${trimmed.slice(0, authorityStart)}${username}:${password}@${host}:${port}${suffix}`,
-  );
+export function canonicalizeConnectionUri(connectionUri: string): string {
+  return parseStudioConnectionUri(connectionUri, {
+    transport: "grpc",
+    allowHttpFallback: false,
+  }).uri;
 }
 
 export function trimIpv6Brackets(host: string): string {
@@ -255,7 +231,7 @@ export function parseAndClassifyConnection(connectionUri: string): {
   targetType: ConnectionTargetType;
   isLocal: boolean;
 } {
-  const parsed = parseConnectionString(normalizeConnectionUri(connectionUri), {
+  const { parsed } = parseStudioConnectionUri(connectionUri, {
     transport: "grpc",
     allowHttpFallback: false,
   });

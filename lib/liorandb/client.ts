@@ -4,11 +4,15 @@ import {
   ConnectionError,
   DnsResolutionError,
   LioranDBClient,
-  parseConnectionString,
   TlsError,
   type TransportResponseDiagnostics,
 } from "@liorandb/driver";
-import { normalizeConnectionUri, validateConnectionTarget } from "./connection";
+import {
+  canonicalizeConnectionUri,
+  normalizeConnectionUri,
+  parseStudioConnectionUri,
+  validateConnectionTarget,
+} from "./connection";
 import type { StudioDiagnosticStage } from "./errors";
 
 export interface DiagnosticEvent {
@@ -90,7 +94,7 @@ function createConfiguredClient(
 ): ConfiguredClient {
   const initializationStartedAt = Date.now();
   try {
-    const parsed = parseConnectionString(normalizedConnectionUri, {
+    const { parsed } = parseStudioConnectionUri(normalizedConnectionUri, {
       transport: "grpc",
       allowHttpFallback: false,
       logoutOnClose: false,
@@ -367,11 +371,12 @@ export async function withLioranClient<T>(
   const diagnostics: DiagnosticEvent[] = [];
   const sessionId = typeof options === "string" ? options : options?.sessionId;
   const executionOptions = typeof options === "string" ? undefined : options;
+  const connectionKey = canonicalizeConnectionUri(connectionUri);
 
   // If no sessionId is provided (e.g. testing credentials in connectAction before session creation),
   // use a transient connection that is closed upon completion.
   if (!sessionId) {
-    const client = await createLioranClient(connectionUri, diagnostics, executionOptions);
+    const client = await createLioranClient(connectionKey, diagnostics, executionOptions);
     try {
       return await callback(client, diagnostics);
     } finally {
@@ -385,7 +390,7 @@ export async function withLioranClient<T>(
   let entry = clientPool.get(sessionId);
 
   // If cached client has mismatched URI or became disconnected, evict it
-  if (entry && (entry.connectionUri !== connectionUri || !entry.client.isConnected())) {
+  if (entry && (entry.connectionUri !== connectionKey || !entry.client.isConnected())) {
     clientPool.delete(sessionId);
     void entry.client.close().catch(() => {});
     entry = undefined;
@@ -394,7 +399,7 @@ export async function withLioranClient<T>(
   if (!entry) {
     let pending = clientInitialization.get(sessionId);
     if (!pending) {
-      pending = initializePooledClient(sessionId, connectionUri, executionOptions);
+      pending = initializePooledClient(sessionId, connectionKey, executionOptions);
       clientInitialization.set(sessionId, pending);
     }
     try {

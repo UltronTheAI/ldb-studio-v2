@@ -60,3 +60,77 @@ export function decodeConnectionParam(raw: string): string {
 
   return current;
 }
+
+export class ConnectionUriSyntaxError extends Error {
+  readonly code = "CONNECTION_URI_CREDENTIAL_ENCODING_AMBIGUOUS";
+
+  constructor() {
+    super(
+      "This connection URI contains an ambiguous or malformed credential. URL-encode reserved username and password characters (for example, %40 for @, %23 for #, and %25 for %) and try again.",
+    );
+    this.name = "ConnectionUriSyntaxError";
+  }
+}
+
+function validateCredentialPercentEncoding(value: string): void {
+  for (let index = 0; index < value.length; index += 1) {
+    if (value[index] !== "%") continue;
+    if (!/^[0-9A-Fa-f]{2}$/.test(value.slice(index + 1, index + 3))) {
+      throw new ConnectionUriSyntaxError();
+    }
+    index += 2;
+  }
+}
+
+/**
+ * Normalize only URI syntax. Credential percent-encoding is deliberately
+ * preserved for the installed driver's single decode pass.
+ */
+export function normalizeConnectionUriSyntax(raw: string): string {
+  let trimmed = decodeConnectionParam(raw);
+  const schemeMatch = trimmed.match(/^(liorandb(?:\+https?)?):\/\//i);
+  if (!schemeMatch) return trimmed;
+
+  const authorityStart = schemeMatch[0].length;
+  const authorityRemainder = trimmed.slice(authorityStart);
+  const suffixStart = authorityRemainder.search(/[/?#]/);
+  const authorityEnd = suffixStart < 0 ? trimmed.length : authorityStart + suffixStart;
+  const firstAt = trimmed.indexOf("@", authorityStart);
+
+  // A reserved delimiter before the authority separator is necessarily an
+  // ambiguous plain credential. Require its URL-encoded form instead.
+  if (firstAt >= 0 && firstAt > authorityEnd) {
+    throw new ConnectionUriSyntaxError();
+  }
+
+  const authority = trimmed.slice(authorityStart, authorityEnd);
+  const atIndex = authority.lastIndexOf("@");
+  if (atIndex < 0) return trimmed;
+  if (atIndex !== authority.indexOf("@")) {
+    throw new ConnectionUriSyntaxError();
+  }
+
+  const userinfo = authority.slice(0, atIndex);
+  validateCredentialPercentEncoding(userinfo);
+
+  // Accept the legacy username@password:host:port layout, but emit the
+  // canonical username:password@host:port form without decoding credentials.
+  if (userinfo.includes(":")) return trimmed;
+  const legacyAuthority = authority.slice(atIndex + 1);
+  const passwordSeparator = legacyAuthority.indexOf(":");
+  const portSeparator = legacyAuthority.lastIndexOf(":");
+  if (
+    passwordSeparator <= 0 ||
+    portSeparator <= passwordSeparator + 1 ||
+    portSeparator === legacyAuthority.length - 1
+  ) {
+    return trimmed;
+  }
+
+  const username = userinfo;
+  const password = legacyAuthority.slice(0, passwordSeparator);
+  const host = legacyAuthority.slice(passwordSeparator + 1, portSeparator);
+  const port = legacyAuthority.slice(portSeparator + 1);
+  if (!host || !/^\d+$/.test(port)) return trimmed;
+  return `${trimmed.slice(0, authorityStart)}${username}:${password}@${host}:${port}${trimmed.slice(authorityEnd)}`;
+}

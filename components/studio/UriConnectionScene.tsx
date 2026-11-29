@@ -5,7 +5,7 @@ import { ThemeToggle } from "@/app/theme-toggle";
 import { autoConnectAction } from "@/app/actions";
 import { persistAndActivateConnection } from "@/app/connection-portal";
 import { clearWorkspaceState } from "@/lib/studio/workspace-storage";
-import { decodeConnectionParam } from "@/lib/studio/url-utils";
+import { normalizeConnectionUriSyntax } from "@/lib/studio/url-utils";
 import { LioranDBLogo } from "@/lib/sketch-components";
 import {
   CheckIcon,
@@ -28,6 +28,14 @@ interface ParsedTarget {
   database: string;
   username: string;
   maskedUri: string;
+}
+
+function normalizeForDisplay(uri: string): string {
+  try {
+    return normalizeConnectionUriSyntax(uri);
+  } catch {
+    return uri;
+  }
 }
 
 function parseUriForDisplay(uri: string): ParsedTarget {
@@ -104,14 +112,14 @@ const CONNECTION_STEPS = [
 
 export function UriConnectionScene({ initialUri, onClose }: UriConnectionSceneProps) {
   const [activeUri, setActiveUri] = useState<string | null>(() => {
-    return initialUri ? decodeConnectionParam(initialUri) : null;
+    return initialUri ? normalizeForDisplay(initialUri) : null;
   });
   const [status, setStatus] = useState<"connecting" | "success" | "failed">("connecting");
   const [currentStep, setCurrentStep] = useState<number>(0);
   const [errorMessage, setErrorMessage] = useState<string>("");
   const [errorDescriptor, setErrorDescriptor] = useState<StudioErrorDescriptor | null>(null);
   const [targetInfo, setTargetInfo] = useState<ParsedTarget | null>(() => {
-    return initialUri ? parseUriForDisplay(decodeConnectionParam(initialUri)) : null;
+    return initialUri ? parseUriForDisplay(normalizeForDisplay(initialUri)) : null;
   });
   const [isPending, startTransition] = useTransition();
 
@@ -226,7 +234,15 @@ export function UriConnectionScene({ initialUri, onClose }: UriConnectionScenePr
       return;
     }
 
-    const decoded = decodeConnectionParam(candidateUri);
+    let decoded: string;
+    try {
+      decoded = normalizeConnectionUriSyntax(candidateUri);
+    } catch (error) {
+      hasTriggeredRef.current = true;
+      setStatus("failed");
+      setErrorMessage(error instanceof Error ? error.message : String(error));
+      return;
+    }
     setActiveUri(decoded);
     setTargetInfo(parseUriForDisplay(decoded));
     hasTriggeredRef.current = true;

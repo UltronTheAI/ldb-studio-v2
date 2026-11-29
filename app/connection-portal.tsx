@@ -17,7 +17,7 @@ import {
 } from "@/lib/lucide";
 import { autoConnectAction } from "./actions";
 import { clearWorkspaceState } from "@/lib/studio/workspace-storage";
-import { decodeConnectionParam } from "@/lib/studio/url-utils";
+import { decodeConnectionParam, normalizeConnectionUriSyntax } from "@/lib/studio/url-utils";
 
 export { decodeConnectionParam };
 
@@ -58,12 +58,19 @@ const LEGACY_STORAGE_KEYS = [
 ];
 
 function sanitizeConnectionUriForStorage(uri: string): string {
-  const legacyMatch = uri.match(
+  const syntaxUri = (() => {
+    try {
+      return normalizeConnectionUriSyntax(uri);
+    } catch {
+      return uri;
+    }
+  })();
+  const legacyMatch = syntaxUri.match(
     /^(liorandb(?:\+https?)?:\/\/)([^@/?#]+)@([^:/?#]+):([^:/?#]+):(\d+)(.*)$/i,
   );
   const normalizedUri = legacyMatch
     ? `${legacyMatch[1]}${legacyMatch[2]}:${legacyMatch[3]}@${legacyMatch[4]}:${legacyMatch[5]}${legacyMatch[6]}`
-    : uri;
+    : syntaxUri;
 
   try {
     const parsed = new URL(normalizedUri);
@@ -309,7 +316,13 @@ export function ConnectionPortal({
   const hiddenUriInputRef = useRef<HTMLInputElement | null>(null);
 
   const performAutoConnect = async (rawTarget: string) => {
-    const decodedUri = decodeConnectionParam(rawTarget);
+    let decodedUri: string;
+    try {
+      decodedUri = normalizeConnectionUriSyntax(rawTarget);
+    } catch (error) {
+      setAutoConnectError(error instanceof Error ? error.message : String(error));
+      return;
+    }
     setLastAttemptedUri(decodedUri);
     setIsAutoConnecting(true);
     setAutoConnectStatus("Sanitizing address bar and clearing old workspace state...");
@@ -429,6 +442,12 @@ export function ConnectionPortal({
 
   // Immediate connect handler
   const handleConnectWithUri = (uri: string, idToMarkUsed?: string) => {
+    let normalizedUri = uri;
+    try {
+      normalizedUri = normalizeConnectionUriSyntax(uri);
+    } catch {
+      // The server-side parser returns the same clear validation message.
+    }
     if (idToMarkUsed) {
       const updated = connections.map((c) =>
         c.id === idToMarkUsed ? { ...c, lastUsedAt: Date.now() } : c
@@ -438,20 +457,20 @@ export function ConnectionPortal({
 
     let hasPassword = false;
     try {
-      hasPassword = Boolean(new URL(uri).password);
+      hasPassword = Boolean(new URL(normalizedUri).password);
     } catch {
       // The server-side URI parser will return the detailed validation error.
     }
 
     if (!hasPassword) {
-      setDirectUri(uri);
+      setDirectUri(normalizedUri);
       setActiveTab("direct");
       setDirectProfileName("");
       return;
     }
 
     if (hiddenUriInputRef.current && submitFormRef.current) {
-      hiddenUriInputRef.current.value = uri;
+      hiddenUriInputRef.current.value = normalizedUri;
       submitFormRef.current.requestSubmit();
     }
   };
@@ -464,7 +483,14 @@ export function ConnectionPortal({
     }
 
     if (saveDirectProfile) {
-      const trimmedUri = directUri.trim();
+    let trimmedUri: string;
+    try {
+      trimmedUri = normalizeConnectionUriSyntax(directUri.trim());
+    } catch (error) {
+      e.preventDefault();
+      setAutoConnectError(error instanceof Error ? error.message : String(error));
+      return;
+    }
       const safeUri = sanitizeConnectionUriForStorage(trimmedUri);
       const existing = connections.find((c) => c.uri === safeUri);
       if (!existing) {
@@ -515,7 +541,13 @@ export function ConnectionPortal({
   // Save edit/create
   const handleSaveEditor = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedUri = editorUri.trim();
+    let trimmedUri: string;
+    try {
+      trimmedUri = normalizeConnectionUriSyntax(editorUri.trim());
+    } catch (error) {
+      setEditorError(error instanceof Error ? error.message : String(error));
+      return;
+    }
     const trimmedName = editorName.trim();
 
     if (!trimmedUri) {
@@ -523,7 +555,7 @@ export function ConnectionPortal({
       return;
     }
 
-    if (!trimmedUri.startsWith("liorandb://")) {
+    if (!/^liorandb(?:\+https?)?:\/\//i.test(trimmedUri)) {
       setEditorError("URI must begin with liorandb:// protocol scheme.");
       return;
     }
