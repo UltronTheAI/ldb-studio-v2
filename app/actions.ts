@@ -294,9 +294,33 @@ export async function redeemStudioHandoffAction(params: {
           code: "HTTPS_AUTH_FAILED",
         };
       case "DATABASE_SCOPE_VERIFICATION":
+        if (error.code === "DATABASE_ACCESS_DENIED") {
+          return {
+            message: "The authenticated principal is not authorized for the assigned database. Return to Dashboard and open Studio again.",
+            code: "DATABASE_ACCESS_DENIED",
+          };
+        }
+        if (error.code === "ALLOCATION_METADATA_UNAVAILABLE") {
+          return {
+            message: "Studio could not verify the database allocation for this instance. Return to Dashboard and open Studio again.",
+            code: "ALLOCATION_METADATA_UNAVAILABLE",
+          };
+        }
+        if (error.code === "ALLOCATION_ENDPOINT_UNSUPPORTED") {
+          return {
+            message: "This LioranDB deployment does not support the allocation verification endpoint. Return to Dashboard and open Studio again.",
+            code: "ALLOCATION_ENDPOINT_UNSUPPORTED",
+          };
+        }
+        if (error.code === "DATABASE_SCOPE_MISMATCH") {
+          return {
+            message: "The assigned database is outside the authenticated tenant allocation. Return to Dashboard and open Studio again.",
+            code: "DATABASE_SCOPE_MISMATCH",
+          };
+        }
         return {
-          message: "The authenticated principal is not authorized for the assigned database. Return to Dashboard and open Studio again.",
-          code: "DATABASE_SCOPE_FAILED",
+          message: "Studio could not verify access to the assigned database. Return to Dashboard and open Studio again.",
+          code: "DATABASE_SCOPE_VERIFICATION_FAILED",
         };
       case "DRIVER_INITIALIZATION":
       case "GRPC_CHANNEL_INITIALIZATION":

@@ -58,6 +58,40 @@ export class AssignedDatabaseUnavailableError extends Error {
   }
 }
 
+export type DatabaseScopeErrorCode =
+  | "DATABASE_ACCESS_DENIED"
+  | "ALLOCATION_METADATA_UNAVAILABLE"
+  | "ALLOCATION_ENDPOINT_UNSUPPORTED"
+  | "DATABASE_SCOPE_MISMATCH"
+  | "DATABASE_SCOPE_VERIFICATION_FAILED";
+
+export interface DatabaseScopeDiagnosticContext {
+  readonly deploymentMode: "dedicated" | "shared" | "unknown";
+  readonly principalRoleIdentifiers: readonly string[];
+  readonly allocationMetadataAvailable: boolean | null;
+  readonly returnedDatabaseNames: readonly string[];
+  readonly errorClassification?: string | null;
+}
+
+export class DatabaseScopeVerificationError extends Error {
+  readonly code: DatabaseScopeErrorCode;
+  readonly context: DatabaseScopeDiagnosticContext;
+  readonly originalError?: unknown;
+
+  constructor(
+    code: DatabaseScopeErrorCode,
+    message: string,
+    context: DatabaseScopeDiagnosticContext,
+    originalError?: unknown,
+  ) {
+    super(message);
+    this.name = "DatabaseScopeVerificationError";
+    this.code = code;
+    this.context = context;
+    this.originalError = originalError;
+  }
+}
+
 export class StudioPermissionError extends Error {
   readonly code = "STUDIO_PERMISSION_DENIED";
 
@@ -113,6 +147,12 @@ export interface StudioDiagnosticInput {
   readonly httpStatus?: number | null;
   readonly grpcStatusCode?: number | null;
   readonly expectedDatabaseName?: string | null;
+  readonly deploymentMode?: "dedicated" | "shared" | "unknown" | null;
+  readonly principalRoleIdentifiers?: readonly string[] | null;
+  readonly allocationMetadataAvailable?: boolean | null;
+  readonly returnedDatabaseNames?: readonly string[] | null;
+  readonly errorClassification?: string | null;
+  readonly driverErrorCode?: string | null;
   readonly skipped?: boolean;
 }
 
@@ -145,7 +185,7 @@ export function emitStudioDiagnostic(input: StudioDiagnosticInput): void {
     : input.error === undefined
       ? null
       : typeof input.error;
-  const driverErrorCode = diagnosticErrorField(input.error, "code");
+  const driverErrorCode = input.driverErrorCode ?? diagnosticErrorField(input.error, "code");
   const grpcStatusCode = input.grpcStatusCode ?? diagnosticErrorField(input.error, "grpcStatusCode");
   const httpStatus = input.httpStatus ?? diagnosticErrorField(input.error, "httpStatus");
   const endpoint = diagnosticEndpoint(input.error);
@@ -165,6 +205,11 @@ export function emitStudioDiagnostic(input: StudioDiagnosticInput): void {
     operationsHostname: input.operationsHost ?? endpoint.host,
     operationsPort: input.operationsPort ?? endpoint.port,
     expectedDatabaseName: input.expectedDatabaseName ?? null,
+    deploymentMode: input.deploymentMode ?? "unknown",
+    principalRoleIdentifiers: input.principalRoleIdentifiers ?? [],
+    allocationMetadataAvailable: input.allocationMetadataAvailable ?? null,
+    returnedDatabaseNames: input.returnedDatabaseNames ?? [],
+    errorClassification: input.errorClassification ?? null,
   }));
 }
 
@@ -175,6 +220,15 @@ export function redactMessage(message: string): string {
 }
 
 export function mapStudioError(error: unknown): StudioErrorDescriptor {
+  if (error instanceof DatabaseScopeVerificationError) {
+    return {
+      title: "Database scope verification failed",
+      message: error.message,
+      code: error.code,
+      isAuthorizationError: error.code === "DATABASE_ACCESS_DENIED" || error.code === "DATABASE_SCOPE_MISMATCH",
+    };
+  }
+
   if (error instanceof AssignedDatabaseUnavailableError) {
     return {
       title: "Assigned database unavailable",
