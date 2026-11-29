@@ -1,11 +1,15 @@
 import { validateConnectionTarget } from "./connection";
+import {
+  decryptAndValidateStudioHandoff,
+  StudioHandoffJweError,
+  type StudioHandoffClaims,
+} from "./studio-handoff-jwe";
 
 const DEFAULT_DASHBOARD_ORIGIN = "https://app.liorandb.com";
-const HANDOFF_TOKEN_PATTERN = /^[a-f0-9]{64}$/i;
 const HANDOFF_TIMEOUT_MS = 8_000;
 
 export type StudioHandoffStage =
-  | "token_validation"
+  | "handoff_validation"
   | "dashboard_exchange"
   | "handoff_response_validation"
   | "connection_uri_validation"
@@ -14,28 +18,23 @@ export type StudioHandoffStage =
   | "studio_session_creation"
   | "workspace_initialization";
 
+export type StudioHandoffErrorCode =
+  | "HANDOFF_INVALID"
+  | "HANDOFF_EXPIRED"
+  | "HANDOFF_REPLAYED"
+  | "HANDOFF_DECRYPTION_FAILED"
+  | "HANDOFF_CONNECTION_INVALID"
+  | "DASHBOARD_UNAVAILABLE"
+  | "DASHBOARD_HTTP_ERROR";
+
 export class StudioHandoffError extends Error {
-  readonly code:
-    | "HANDOFF_TOKEN_INVALID"
-    | "HANDOFF_EXPIRED"
-    | "DASHBOARD_UNAVAILABLE"
-    | "DASHBOARD_HTTP_ERROR"
-    | "HANDOFF_RESPONSE_INVALID"
-    | "CONNECTION_URI_INVALID"
-    | "CONNECTION_UNAVAILABLE";
+  readonly code: StudioHandoffErrorCode;
   readonly stage: StudioHandoffStage;
   readonly httpStatus?: number;
 
   constructor(
     stage: StudioHandoffStage,
-    code:
-      | "HANDOFF_TOKEN_INVALID"
-      | "HANDOFF_EXPIRED"
-      | "DASHBOARD_UNAVAILABLE"
-      | "DASHBOARD_HTTP_ERROR"
-      | "HANDOFF_RESPONSE_INVALID"
-      | "CONNECTION_URI_INVALID"
-      | "CONNECTION_UNAVAILABLE",
+    code: StudioHandoffErrorCode,
     message: string,
     httpStatus?: number,
   ) {
@@ -60,7 +59,7 @@ function dashboardHandoffEndpoint(): string {
     );
   }
 
-  if (origin.protocol !== "https:" && process.env.NODE_ENV === "production") {
+  if (origin.protocol !== "https:") {
     throw new StudioHandoffError(
       "dashboard_exchange",
       "DASHBOARD_UNAVAILABLE",
@@ -71,12 +70,12 @@ function dashboardHandoffEndpoint(): string {
   return new URL("/api/studio/handoff", origin).toString();
 }
 
-function validateHandoffToken(token: string): string {
-  const normalized = token.trim();
-  if (normalized.length > 128 || !HANDOFF_TOKEN_PATTERN.test(normalized)) {
+function validateHandoffTicket(ticket: string): string {
+  const normalized = ticket.trim();
+  if (normalized.length === 0 || normalized.length > 16_384) {
     throw new StudioHandoffError(
-      "token_validation",
-      "HANDOFF_TOKEN_INVALID",
+      "handoff_validation",
+      "HANDOFF_INVALID",
       "This Studio handoff is invalid or has expired. Return to Dashboard and open Studio again.",
     );
   }
@@ -87,12 +86,107 @@ interface DashboardHandoffResponse {
   readonly connectionUri?: unknown;
   readonly databaseName?: unknown;
   readonly instanceId?: unknown;
+  readonly customerId?: unknown;
+  readonly jti?: unknown;
   readonly error?: unknown;
+  readonly code?: unknown;
 }
 
-/** Exchanges a Dashboard one-time handoff without exposing the URI to the browser. */
-export async function exchangeStudioHandoff(token: string): Promise<{ connectionUri: string }> {
-  const normalizedToken = validateHandoffToken(token);
+function dashboardErrorCode(payload: DashboardHandoffResponse | null): string {
+  const value = payload?.code ?? payload?.error;
+  return typeof value === "string" ? value.toUpperCase() : "";
+}
+
+function responseString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 8_192;
+}
+
+function validateAuthorizedResponse(
+  payload: DashboardHandoffResponse | null,
+  claims: StudioHandoffClaims,
+  status: number,
+): string {
+  if (
+    !payload ||
+    !responseString(payload.connectionUri) ||
+    typeof payload.databaseName !== "string" ||
+    typeof payload.instanceId !== "string" ||
+    payload.databaseName !== claims.databaseName ||
+    payload.instanceId !== claims.instanceId ||
+    (payload.customerId !== undefined && payload.customerId !== claims.customerId) ||
+    (payload.jti !== undefined && payload.jti !== claims.jti)
+  ) {
+    throw new StudioHandoffError(
+      "handoff_response_validation",
+      "HANDOFF_CONNECTION_INVALID",
+      "Dashboard returned an invalid Studio handoff response. Return to Dashboard and try again.",
+      status,
+    );
+  }
+
+  try {
+    const metadata = validateConnectionTarget(payload.connectionUri);
+    if (metadata.database !== claims.databaseName) {
+      throw new Error("Database scope did not match the allocated database.");
+    }
+  } catch {
+    throw new StudioHandoffError(
+      "connection_uri_validation",
+      "HANDOFF_CONNECTION_INVALID",
+      "Dashboard returned an invalid database connection. Return to Dashboard and try again.",
+      status,
+    );
+  }
+
+  return payload.connectionUri;
+}
+
+/**
+ * Decrypts the JWE locally, then redeems that same JWE with Dashboard. The
+ * returned URI is used only after Dashboard has atomically consumed its jti
+ * and confirmed the current allocation.
+ */
+export async function exchangeStudioHandoff(ticket: string): Promise<{
+  connectionUri: string;
+  databaseName: string;
+  instanceId: string;
+  claims: StudioHandoffClaims;
+}> {
+  const normalizedTicket = validateHandoffTicket(ticket);
+  let claims: StudioHandoffClaims;
+
+  try {
+    claims = await decryptAndValidateStudioHandoff(normalizedTicket);
+  } catch (error) {
+    if (error instanceof StudioHandoffJweError) {
+      throw new StudioHandoffError(
+        "handoff_validation",
+        error.code,
+        error.message,
+      );
+    }
+    throw new StudioHandoffError(
+      "handoff_validation",
+      "HANDOFF_DECRYPTION_FAILED",
+      "Studio could not decrypt the Dashboard handoff.",
+    );
+  }
+
+  // Validate the authenticated URI before redemption, but never use it as
+  // proof of current authorization. Dashboard remains the source of truth.
+  try {
+    const metadata = validateConnectionTarget(claims.connectionUri);
+    if (metadata.database !== claims.databaseName) {
+      throw new Error("Database scope did not match the handoff.");
+    }
+  } catch {
+    throw new StudioHandoffError(
+      "connection_uri_validation",
+      "HANDOFF_CONNECTION_INVALID",
+      "The Dashboard handoff contains an invalid database connection. Return to Dashboard and try again.",
+    );
+  }
+
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), HANDOFF_TIMEOUT_MS);
 
@@ -105,7 +199,9 @@ export async function exchangeStudioHandoff(token: string): Promise<{ connection
           Accept: "application/json",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ token: normalizedToken }),
+        // Keep the existing endpoint contract while changing the token value
+        // from the legacy hex token to the compact JWE.
+        body: JSON.stringify({ token: normalizedTicket }),
         cache: "no-store",
         redirect: "error",
         signal: controller.signal,
@@ -119,6 +215,23 @@ export async function exchangeStudioHandoff(token: string): Promise<{ connection
     }
 
     const payload = (await response.json().catch(() => null)) as DashboardHandoffResponse | null;
+    const returnedCode = dashboardErrorCode(payload);
+    if (returnedCode === "HANDOFF_REPLAYED") {
+      throw new StudioHandoffError(
+        "dashboard_exchange",
+        "HANDOFF_REPLAYED",
+        "This Studio handoff was already used. Return to Dashboard and open Studio again.",
+        response.status,
+      );
+    }
+    if (returnedCode === "HANDOFF_EXPIRED") {
+      throw new StudioHandoffError(
+        "dashboard_exchange",
+        "HANDOFF_EXPIRED",
+        "This Studio handoff is expired. Return to Dashboard and open Studio again.",
+        response.status,
+      );
+    }
     if (response.status === 401) {
       throw new StudioHandoffError(
         "dashboard_exchange",
@@ -130,8 +243,8 @@ export async function exchangeStudioHandoff(token: string): Promise<{ connection
     if (response.status === 409) {
       throw new StudioHandoffError(
         "dashboard_exchange",
-        "CONNECTION_UNAVAILABLE",
-        "The assigned database connection is no longer available. Return to Dashboard and try again.",
+        "HANDOFF_REPLAYED",
+        "This Studio handoff was already used or is no longer available. Return to Dashboard and open Studio again.",
         response.status,
       );
     }
@@ -144,35 +257,13 @@ export async function exchangeStudioHandoff(token: string): Promise<{ connection
       );
     }
 
-    if (
-      !payload ||
-      typeof payload.connectionUri !== "string" ||
-      payload.connectionUri.length === 0 ||
-      typeof payload.databaseName !== "string" ||
-      payload.databaseName.length === 0 ||
-      typeof payload.instanceId !== "string" ||
-      payload.instanceId.length === 0
-    ) {
-      throw new StudioHandoffError(
-        "handoff_response_validation",
-        "HANDOFF_RESPONSE_INVALID",
-        "Dashboard returned an invalid Studio handoff response. Return to Dashboard and try again.",
-        response.status,
-      );
-    }
-
-    try {
-      validateConnectionTarget(payload.connectionUri);
-    } catch {
-      throw new StudioHandoffError(
-        "connection_uri_validation",
-        "CONNECTION_URI_INVALID",
-        "Dashboard returned an invalid database connection. Return to Dashboard and try again.",
-        response.status,
-      );
-    }
-
-    return { connectionUri: payload.connectionUri };
+    const connectionUri = validateAuthorizedResponse(payload, claims, response.status);
+    return {
+      connectionUri,
+      databaseName: claims.databaseName,
+      instanceId: claims.instanceId,
+      claims,
+    };
   } finally {
     clearTimeout(timeout);
   }

@@ -250,22 +250,37 @@ export async function redeemStudioHandoffAction(params: {
 }): Promise<ActionResult<{ success: true }>> {
   const start = Date.now();
 
-  const handoffAuthenticationMessage = (error: StudioAuthenticationError): string => {
+  const handoffAuthenticationMessage = (error: StudioAuthenticationError): {
+    message: string;
+    code: string;
+  } => {
     switch (error.stage) {
       case "connection_uri_validation":
-        return "Dashboard returned a database connection that Studio cannot use. Return to Dashboard and open Studio again.";
+        return {
+          message: "Dashboard returned a database connection that Studio cannot use. Return to Dashboard and open Studio again.",
+          code: "HANDOFF_CONNECTION_INVALID",
+        };
       case "principal_authentication":
-        return "The assigned LioranDB credentials or logical database scope were rejected by the server. Return to Dashboard and open Studio again.";
+        return {
+          message: "The assigned LioranDB credentials or logical database scope were rejected by the server. Return to Dashboard and open Studio again.",
+          code: "DATABASE_AUTH_FAILED",
+        };
       case "grpc_connection":
-        return "Studio could not connect to the assigned LioranDB instance. Check its status in Dashboard and open Studio again.";
+        return {
+          message: "Studio could not connect to the assigned LioranDB instance. Check its status in Dashboard and open Studio again.",
+          code: "GRPC_CONNECTION_FAILED",
+        };
       case "studio_session_creation":
-        return "LioranDB authentication succeeded, but Studio could not create its secure session. Return to Dashboard and open Studio again.";
+        return {
+          message: "LioranDB authentication succeeded, but Studio could not create its secure session. Return to Dashboard and open Studio again.",
+          code: "STUDIO_SESSION_FAILED",
+        };
     }
   };
 
   try {
-    const { connectionUri } = await exchangeStudioHandoff(params.token);
-    await establishStudioSession(connectionUri);
+    const { connectionUri, databaseName } = await exchangeStudioHandoff(params.token);
+    await establishStudioSession(connectionUri, { expectedDatabaseName: databaseName });
     return {
       ok: true,
       data: { success: true },
@@ -288,14 +303,14 @@ export async function redeemStudioHandoffAction(params: {
     }
 
     if (error instanceof StudioAuthenticationError) {
-      const message = handoffAuthenticationMessage(error);
+      const mappedHandoffError = handoffAuthenticationMessage(error);
       return {
         ok: false,
-        error: message,
+        error: mappedHandoffError.message,
         errorDescriptor: {
           title: error.descriptor.title,
-          message,
-          code: error.code,
+          message: mappedHandoffError.message,
+          code: mappedHandoffError.code,
           stage: error.stage,
           grpcStatus: error.descriptor.grpcStatus,
           grpcStatusCode: error.descriptor.grpcStatusCode,

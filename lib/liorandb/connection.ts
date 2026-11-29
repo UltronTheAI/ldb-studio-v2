@@ -5,6 +5,7 @@ import {
   type ImmutableMongoClientConfig,
 } from "@liorandb/driver";
 import { LocalTargetNotReachableError, ProhibitedTargetError } from "./errors";
+import { decodeConnectionParam } from "../studio/url-utils";
 
 export type ConnectionTargetType =
   | "local-loopback"
@@ -28,7 +29,16 @@ export interface SanitizedConnectionMetadata {
  * it to the driver format `user:password@host:port`.
  */
 export function normalizeConnectionUri(connectionUri: string): string {
-  const trimmed = connectionUri.trim();
+  let trimmed = connectionUri.trim();
+  // Dashboard builders may serialize the complete URI for transport through
+  // JSON or a URL. Decode only until the scheme is visible; credential
+  // percent-encoding after the scheme remains untouched for the driver.
+  if (!/^[a-zA-Z0-9+.-]+:\/\//i.test(trimmed)) {
+    const decoded = decodeConnectionParam(trimmed);
+    if (/^[a-zA-Z0-9+.-]+:\/\//i.test(decoded)) {
+      trimmed = decoded;
+    }
+  }
   const schemeMatch = trimmed.match(/^(liorandb(?:\+https?)?):\/\//i);
   if (!schemeMatch) {
     return trimmed;
@@ -270,6 +280,14 @@ export function validateConnectionTarget(
   }
 
   const metadata = getSanitizedConnectionMetadata(normalizedConnectionUri);
+
+  // A direct gRPC endpoint on the public TLS port must opt into TLS in the
+  // URI. Do not silently change the driver's TLS choice or fall back to HTTP.
+  if (metadata.port === 443 && !metadata.tls) {
+    throw new ConfigurationError(
+      "LioranDB gRPC connections on port 443 must explicitly enable TLS.",
+    );
+  }
 
   if (metadata.targetType === "cloud-metadata") {
     throw new ProhibitedTargetError(metadata.host);

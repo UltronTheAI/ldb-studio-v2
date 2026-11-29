@@ -1,5 +1,5 @@
 import { withLioranClient } from "./client";
-import { validateConnectionTarget } from "./connection";
+import { normalizeConnectionUri, validateConnectionTarget } from "./connection";
 import { mapStudioError, type StudioErrorDescriptor } from "./errors";
 import type { StudioHandoffStage } from "./handoff";
 import { getStudioPrincipal } from "./principal";
@@ -49,8 +49,11 @@ export class StudioAuthenticationError extends Error {
  * Authenticates a connection URI and replaces the current Studio session only
  * after the new principal has been verified successfully.
  */
-export async function establishStudioSession(connectionUri: string): Promise<StudioConnectionResult> {
-  const rawUri = connectionUri.trim();
+export async function establishStudioSession(
+  connectionUri: string,
+  options?: { readonly expectedDatabaseName?: string },
+): Promise<StudioConnectionResult> {
+  const rawUri = normalizeConnectionUri(connectionUri);
   if (!rawUri) {
     throw new StudioAuthenticationError(
       "connection_uri_validation",
@@ -63,6 +66,12 @@ export async function establishStudioSession(connectionUri: string): Promise<Stu
   let metadata: ReturnType<typeof validateConnectionTarget>;
   try {
     metadata = validateConnectionTarget(rawUri);
+    if (
+      options?.expectedDatabaseName &&
+      metadata.database !== options.expectedDatabaseName
+    ) {
+      throw new Error("The connection is not scoped to the allocated database.");
+    }
   } catch (error) {
     const mapped = mapStudioError(error);
     throw new StudioAuthenticationError(
