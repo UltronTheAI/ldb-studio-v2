@@ -1,10 +1,7 @@
 import {
   AuthorizationError,
-  NotFoundError,
   type LioranDBClient,
-  type PermissionGrant,
   type Principal,
-  type TenantAllocation,
 } from "@liorandb/driver";
 import { withLioranClient } from "./client";
 import { normalizeConnectionUri, validateConnectionTarget } from "./connection";
@@ -12,11 +9,13 @@ import {
   DatabaseScopeVerificationError,
   emitStudioDiagnostic,
   mapStudioError,
+  redactMessage,
   type DatabaseScopeDiagnosticContext,
   type StudioDiagnosticStage,
   type StudioErrorDescriptor,
 } from "./errors";
-import { getStudioPrincipal, getStudioPrincipalPermissions } from "./principal";
+import { getStudioPrincipal } from "./principal";
+import type { StudioDeploymentMode } from "./studio-handoff-jwe";
 import {
   createStudioSession,
   destroyStudioSession,
@@ -29,26 +28,10 @@ export interface StudioConnectionResult {
   readonly database: string | null;
 }
 
-const DATABASE_ACCESS_PERMISSIONS = new Set<string>([
-  "CollectionList",
-  "CollectionCreate",
-  "CollectionDrop",
-  "DocumentRead",
-  "DocumentInsert",
-  "DocumentUpdate",
-  "DocumentDelete",
-  "IndexList",
-  "IndexCreate",
-  "IndexDrop",
-  "QueryExecute",
-  "QueryExplain",
-  "TransactionExecute",
-]);
-
-type AllocationFailureKind =
-  | "ALLOCATION_ENDPOINT_UNSUPPORTED"
-  | "ALLOCATION_METADATA_UNAVAILABLE"
-  | "ALLOCATION_ACCESS_DENIED";
+const SCOPE_RPC_PATHS = {
+  getMyAllocation: "/liorandb.v1.DatabaseService/GetMyAllocation",
+  listDatabases: "/liorandb.v1.DatabaseService/ListDatabases",
+} as const;
 
 interface DatabaseScopeResult {
   readonly context: DatabaseScopeDiagnosticContext;
@@ -56,7 +39,13 @@ interface DatabaseScopeResult {
 
 function errorField(error: unknown, field: string): unknown {
   if (!error || typeof error !== "object") return undefined;
-  return (error as Record<string, unknown>)[field];
+  const record = error as Record<string, unknown>;
+  const value = record[field];
+  if (value !== undefined) return value;
+  const cause = record.cause;
+  return cause && typeof cause === "object"
+    ? (cause as Record<string, unknown>)[field]
+    : undefined;
 }
 
 function errorCode(error: unknown): string {
@@ -64,47 +53,8 @@ function errorCode(error: unknown): string {
   return typeof value === "string" ? value.toUpperCase() : "";
 }
 
-function allocationFailureKind(error: unknown): AllocationFailureKind | null {
-  const code = errorCode(error);
-  if ([
-    "UNIMPLEMENTED",
-    "NOT_IMPLEMENTED",
-    "UNSUPPORTED",
-    "UNSUPPORTED_OPERATION",
-    "METHOD_NOT_FOUND",
-  ].includes(code)) {
-    return "ALLOCATION_ENDPOINT_UNSUPPORTED";
-  }
-  if (
-    error instanceof NotFoundError ||
-    code === "TENANT_ALLOCATION_NOT_FOUND" ||
-    code === "ALLOCATION_NOT_FOUND" ||
-    code === "NOT_FOUND"
-  ) {
-    return "ALLOCATION_METADATA_UNAVAILABLE";
-  }
-  if (error instanceof AuthorizationError || code === "PERMISSION_DENIED" || code === "FORBIDDEN") {
-    return "ALLOCATION_ACCESS_DENIED";
-  }
-  return null;
-}
-
 function returnedNames(values: readonly string[]): string[] {
   return [...new Set(values.filter((value) => typeof value === "string" && value.length > 0))].slice(0, 128);
-}
-
-function allocationDatabaseNames(allocation: TenantAllocation): string[] {
-  return returnedNames([allocation.databaseName, ...allocation.databases]);
-}
-
-function grantAllowsDatabase(grant: PermissionGrant, databaseName: string): boolean {
-  if (!DATABASE_ACCESS_PERMISSIONS.has(grant.permission)) return false;
-  if (grant.scope.kind === "cluster") return true;
-  return grant.scope.database === databaseName;
-}
-
-function hasServerTenantRole(principal: Principal): boolean {
-  return principal.roles.some((role) => role.startsWith("tenant_role:"));
 }
 
 function scopeContext(input: {
@@ -123,155 +73,254 @@ function scopeContext(input: {
   };
 }
 
-async function verifyDedicatedDatabaseScope(
-  client: LioranDBClient,
-  principal: Principal,
-  expectedDatabaseName: string,
-  allocationFailure: AllocationFailureKind,
-): Promise<DatabaseScopeResult> {
-  const permissions = await getStudioPrincipalPermissions(client, principal);
-  let authorizedDatabases: string[] = [];
-  let databaseListError: unknown;
-
-  try {
-    authorizedDatabases = returnedNames([...(await client.listMyDatabases())]);
-    if (authorizedDatabases.includes(expectedDatabaseName)) {
-      return {
-        context: scopeContext({
-          deploymentMode: "dedicated",
-          principalRoleIdentifiers: permissions.roleIdentifiers,
-          allocationMetadataAvailable: false,
-          returnedDatabaseNames: authorizedDatabases,
-          errorClassification: allocationFailure,
-        }),
-      };
-    }
-  } catch (error) {
-    databaseListError = error;
-    if (!(error instanceof AuthorizationError) && errorCode(error) !== "PERMISSION_DENIED" && errorCode(error) !== "FORBIDDEN") {
-      throw new DatabaseScopeVerificationError(
-        "DATABASE_SCOPE_VERIFICATION_FAILED",
-        "The server could not verify the assigned database scope.",
-        scopeContext({
-          deploymentMode: "unknown",
-          principalRoleIdentifiers: permissions.roleIdentifiers,
-          allocationMetadataAvailable: false,
-          errorClassification: errorCode(error) || "DATABASE_LIST_FAILED",
-        }),
-        error,
-      );
-    }
-  }
-
-  const hasPermission = permissions.grants.some((grant) =>
-    grantAllowsDatabase(grant, expectedDatabaseName),
-  );
-  if (hasPermission) {
+function operationsEndpoint(host: string, port: number): { host: string; port: number } {
+  const hostname = host.toLowerCase();
+  if (hostname.endsWith(".db.liorandb.com")) {
     return {
-      context: scopeContext({
-        deploymentMode: "dedicated",
-        principalRoleIdentifiers: permissions.roleIdentifiers,
-        allocationMetadataAvailable: false,
-        returnedDatabaseNames: authorizedDatabases,
-        errorClassification: allocationFailure,
-      }),
+      host: `${hostname.slice(0, -".db.liorandb.com".length)}.grpc.liorandb.com`,
+      port,
     };
   }
+  return { host, port };
+}
 
-  const classification = databaseListError || permissions.verified
-    ? "DATABASE_ACCESS_DENIED"
-    : allocationFailure === "ALLOCATION_ENDPOINT_UNSUPPORTED"
-      ? "ALLOCATION_ENDPOINT_UNSUPPORTED"
-      : "ALLOCATION_METADATA_UNAVAILABLE";
-  const code = classification;
-  throw new DatabaseScopeVerificationError(
-    code,
-    code === "DATABASE_ACCESS_DENIED"
-      ? "The authenticated principal is not authorized for the assigned database."
-      : code === "ALLOCATION_ENDPOINT_UNSUPPORTED"
-        ? "The server does not support the allocation verification endpoint and did not provide an alternate authoritative access proof."
-        : "The server did not provide enough authoritative metadata to verify database access.",
-    scopeContext({
-      deploymentMode: "dedicated",
-      principalRoleIdentifiers: permissions.roleIdentifiers,
-      allocationMetadataAvailable: false,
-      returnedDatabaseNames: authorizedDatabases,
-      errorClassification: classification,
-    }),
-    databaseListError,
-  );
+function grpcStatusCode(error: unknown): number | null {
+  const value = errorField(error, "grpcStatusCode");
+  return typeof value === "number" ? value : null;
+}
+
+function grpcStatusName(error: unknown): string | null {
+  const value = errorField(error, "grpcStatusName");
+  if (typeof value === "string" && value.length > 0) return value;
+  return grpcStatusCode(error) === 12 ? "UNIMPLEMENTED" : null;
+}
+
+function sanitizedRpcDetails(error: unknown): string | null {
+  if (!(error instanceof Error)) return null;
+  return redactMessage(error.message).replace(/\s+/g, " ").slice(0, 512);
+}
+
+function emitScopeRpcDiagnostic(input: {
+  readonly phase: "before" | "after";
+  readonly method: string;
+  readonly path: string;
+  readonly success: boolean;
+  readonly durationMs: number;
+  readonly error?: unknown;
+  readonly host: string;
+  readonly port: number;
+  readonly tls: boolean;
+  readonly expectedDatabaseName: string;
+  readonly context: DatabaseScopeDiagnosticContext;
+}): void {
+  const operations = operationsEndpoint(input.host, input.port);
+  emitStudioDiagnostic({
+    stage: "DATABASE_SCOPE_VERIFICATION",
+    success: input.success,
+    durationMs: input.durationMs,
+    error: input.error,
+    host: input.host,
+    port: input.port,
+    operationsHost: operations.host,
+    operationsPort: operations.port,
+    transport: "grpc",
+    grpcTls: input.tls,
+    expectedDatabaseName: input.expectedDatabaseName,
+    deploymentMode: input.context.deploymentMode,
+    principalRoleIdentifiers: input.context.principalRoleIdentifiers,
+    allocationMetadataAvailable: input.context.allocationMetadataAvailable,
+    returnedDatabaseNames: input.context.returnedDatabaseNames,
+    errorClassification: input.context.errorClassification,
+    rpcMethod: input.method,
+    rpcPath: input.path,
+    rpcPhase: input.phase,
+    grpcStatusCode: input.phase === "after" && input.success ? 0 : grpcStatusCode(input.error),
+    grpcStatusName: input.phase === "after" && input.success ? "OK" : grpcStatusName(input.error),
+    rpcErrorDetails: sanitizedRpcDetails(input.error),
+  });
+}
+
+async function invokeScopeRpc<T>(input: {
+  readonly client: LioranDBClient;
+  readonly method: string;
+  readonly path: string;
+  readonly call: () => Promise<T>;
+  readonly host: string;
+  readonly port: number;
+  readonly tls: boolean;
+  readonly expectedDatabaseName: string;
+  readonly context: DatabaseScopeDiagnosticContext;
+}): Promise<T> {
+  const startedAt = Date.now();
+  emitScopeRpcDiagnostic({
+    phase: "before",
+    method: input.method,
+    path: input.path,
+    success: true,
+    durationMs: 0,
+    host: input.host,
+    port: input.port,
+    tls: input.tls,
+    expectedDatabaseName: input.expectedDatabaseName,
+    context: input.context,
+  });
+  try {
+    const result = await input.call();
+    emitScopeRpcDiagnostic({
+      phase: "after",
+      method: input.method,
+      path: input.path,
+      success: true,
+      durationMs: Date.now() - startedAt,
+      host: input.host,
+      port: input.port,
+      tls: input.tls,
+      expectedDatabaseName: input.expectedDatabaseName,
+      context: input.context,
+    });
+    return result;
+  } catch (error) {
+    emitScopeRpcDiagnostic({
+      phase: "after",
+      method: input.method,
+      path: input.path,
+      success: false,
+      durationMs: Date.now() - startedAt,
+      error,
+      host: input.host,
+      port: input.port,
+      tls: input.tls,
+      expectedDatabaseName: input.expectedDatabaseName,
+      context: input.context,
+    });
+    throw error;
+  }
 }
 
 async function verifyDatabaseScope(
   client: LioranDBClient,
   principal: Principal,
   expectedDatabaseName: string,
+  deploymentMode: StudioDeploymentMode | undefined,
+  endpoint: { readonly host: string; readonly port: number; readonly tls: boolean },
 ): Promise<DatabaseScopeResult> {
-  let allocation: TenantAllocation;
-  try {
-    allocation = await client.getMyAllocation();
-  } catch (error) {
-    const failure = allocationFailureKind(error);
-    if (!failure) {
-      throw new DatabaseScopeVerificationError(
-        "DATABASE_SCOPE_VERIFICATION_FAILED",
-        "The server could not verify the assigned database scope.",
-        scopeContext({
-          deploymentMode: "unknown",
-          principalRoleIdentifiers: principal.roles,
-          allocationMetadataAvailable: null,
-          errorClassification: errorCode(error) || "ALLOCATION_REQUEST_FAILED",
-        }),
-        error,
-      );
-    }
-    if (
-      failure === "ALLOCATION_ACCESS_DENIED" ||
-      hasServerTenantRole(principal)
-    ) {
-      const code = failure === "ALLOCATION_ACCESS_DENIED"
-        ? "ALLOCATION_METADATA_UNAVAILABLE"
-        : failure;
-      throw new DatabaseScopeVerificationError(
-        code,
-        code === "ALLOCATION_ENDPOINT_UNSUPPORTED"
-          ? "The shared deployment does not support authoritative allocation verification."
-          : "The authenticated tenant allocation could not be verified.",
-        scopeContext({
-          deploymentMode: "unknown",
-          principalRoleIdentifiers: principal.roles,
-          allocationMetadataAvailable: false,
-          errorClassification: failure,
-        }),
-        error,
-      );
-    }
-    return verifyDedicatedDatabaseScope(client, principal, expectedDatabaseName, failure);
+  if (!deploymentMode) {
+    throw new DatabaseScopeVerificationError(
+      "DEPLOYMENT_MODE_UNRESOLVED",
+      "Studio could not verify the deployment mode for the assigned database.",
+      scopeContext({
+        deploymentMode: "unknown",
+        principalRoleIdentifiers: principal.roles,
+        allocationMetadataAvailable: null,
+        errorClassification: "DEPLOYMENT_MODE_UNRESOLVED",
+      }),
+    );
   }
 
-  const databases = allocationDatabaseNames(allocation);
+  if (deploymentMode === "dedicated") {
+    const context = scopeContext({
+      deploymentMode,
+      principalRoleIdentifiers: principal.roles,
+      allocationMetadataAvailable: false,
+      errorClassification: null,
+    });
+    let databases: readonly string[];
+    try {
+      databases = await invokeScopeRpc({
+        client,
+        method: "ListDatabases",
+        path: SCOPE_RPC_PATHS.listDatabases,
+        call: () => client.listDatabases(),
+        host: endpoint.host,
+        port: endpoint.port,
+        tls: endpoint.tls,
+        expectedDatabaseName,
+        context,
+      });
+    } catch (error) {
+      const code = error instanceof AuthorizationError || grpcStatusCode(error) === 7
+        ? "DATABASE_ACCESS_DENIED"
+        : "DATABASE_SCOPE_VERIFICATION_FAILED";
+      throw new DatabaseScopeVerificationError(
+        code,
+        code === "DATABASE_ACCESS_DENIED"
+          ? "The authenticated principal is not authorized to list the assigned database."
+          : "The server could not verify the assigned database scope.",
+        { ...context, errorClassification: code },
+        error,
+      );
+    }
+    const returnedDatabaseNames = returnedNames([...databases]);
+    if (!returnedDatabaseNames.includes(expectedDatabaseName)) {
+      throw new DatabaseScopeVerificationError(
+        "DATABASE_SCOPE_MISMATCH",
+        "The assigned database was not returned by the authorized server database list.",
+        { ...context, returnedDatabaseNames, errorClassification: "DATABASE_SCOPE_MISMATCH" },
+      );
+    }
+    return { context: { ...context, returnedDatabaseNames } };
+  }
+
   const context = scopeContext({
-    deploymentMode: "shared",
+    deploymentMode,
     principalRoleIdentifiers: principal.roles,
-    allocationMetadataAvailable: true,
-    returnedDatabaseNames: databases,
+    allocationMetadataAvailable: null,
     errorClassification: null,
   });
+  let allocation: { readonly databaseName: string; readonly databases: readonly string[]; readonly status: string };
+  try {
+    allocation = await invokeScopeRpc({
+      client,
+      method: "GetMyAllocation",
+      path: SCOPE_RPC_PATHS.getMyAllocation,
+      call: () => client.getMyAllocation(),
+      host: endpoint.host,
+      port: endpoint.port,
+      tls: endpoint.tls,
+      expectedDatabaseName,
+      context,
+    });
+  } catch (error) {
+    const unimplemented = grpcStatusCode(error) === 12 ||
+      errorCode(error) === "UNIMPLEMENTED" ||
+      errorCode(error) === "NOT_IMPLEMENTED";
+    const code = unimplemented
+      ? "ALLOCATION_ENDPOINT_UNSUPPORTED"
+      : error instanceof AuthorizationError || grpcStatusCode(error) === 7
+        ? "ALLOCATION_METADATA_UNAVAILABLE"
+        : "DATABASE_SCOPE_VERIFICATION_FAILED";
+    throw new DatabaseScopeVerificationError(
+      code,
+      code === "ALLOCATION_ENDPOINT_UNSUPPORTED"
+        ? "The shared deployment does not support the allocation verification endpoint."
+        : code === "ALLOCATION_METADATA_UNAVAILABLE"
+          ? "The authenticated tenant allocation could not be verified."
+          : "The server could not verify the assigned tenant database scope.",
+      { ...context, errorClassification: code },
+      error,
+    );
+  }
+  const returnedDatabaseNames = returnedNames([allocation.databaseName, ...allocation.databases]);
+  const sharedContext = {
+    ...context,
+    allocationMetadataAvailable: true,
+    returnedDatabaseNames,
+  } as const;
   if (allocation.status.toUpperCase() !== "ACTIVE") {
     throw new DatabaseScopeVerificationError(
       "ALLOCATION_METADATA_UNAVAILABLE",
       "The shared database allocation is not active.",
-      context,
+      { ...sharedContext, errorClassification: "ALLOCATION_METADATA_UNAVAILABLE" },
     );
   }
-  if (!databases.includes(expectedDatabaseName)) {
+  if (!returnedDatabaseNames.includes(expectedDatabaseName)) {
     throw new DatabaseScopeVerificationError(
       "DATABASE_SCOPE_MISMATCH",
       "The assigned database is outside the authenticated tenant allocation.",
-      context,
+      { ...sharedContext, errorClassification: "DATABASE_SCOPE_MISMATCH" },
     );
   }
-  return { context };
+  return { context: sharedContext };
 }
 
 export class StudioAuthenticationError extends Error {
@@ -316,7 +365,10 @@ export class StudioAuthenticationError extends Error {
  */
 export async function establishStudioSession(
   connectionUri: string,
-  options?: { readonly expectedDatabaseName?: string },
+  options?: {
+    readonly expectedDatabaseName?: string;
+    readonly deploymentMode?: StudioDeploymentMode;
+  },
 ): Promise<StudioConnectionResult> {
   let rawUri: string;
   const normalizationStartedAt = Date.now();
@@ -436,6 +488,8 @@ export async function establishStudioSession(
             client,
             authenticatedPrincipal,
             expectedDatabaseName,
+            options?.deploymentMode,
+            { host: metadata.host, port: metadata.port, tls: metadata.tls },
           );
           emitStudioDiagnostic({
             stage: "DATABASE_SCOPE_VERIFICATION",
@@ -507,6 +561,7 @@ export async function establishStudioSession(
       "ALLOCATION_METADATA_UNAVAILABLE",
       "ALLOCATION_ENDPOINT_UNSUPPORTED",
       "DATABASE_SCOPE_MISMATCH",
+      "DEPLOYMENT_MODE_UNRESOLVED",
       "DATABASE_SCOPE_VERIFICATION_FAILED",
     ]);
     const databaseScopeCode = scopeFailureCodes.has(mapped.code)

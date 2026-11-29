@@ -7,6 +7,7 @@ import {
   decryptAndValidateStudioHandoff,
   StudioHandoffJweError,
   type StudioHandoffClaims,
+  type StudioDeploymentMode,
 } from "./studio-handoff-jwe";
 
 const DEFAULT_DASHBOARD_ORIGIN = "https://app.liorandb.com";
@@ -20,6 +21,7 @@ export type StudioHandoffErrorCode =
   | "HANDOFF_REPLAYED"
   | "HANDOFF_DECRYPTION_FAILED"
   | "HANDOFF_CONNECTION_INVALID"
+  | "DEPLOYMENT_MODE_UNRESOLVED"
   | "DASHBOARD_UNAVAILABLE"
   | "DASHBOARD_HTTP_ERROR";
 
@@ -84,6 +86,7 @@ interface DashboardHandoffResponse {
   readonly instanceId?: unknown;
   readonly customerId?: unknown;
   readonly jti?: unknown;
+  readonly deploymentMode?: unknown;
   readonly error?: unknown;
   readonly code?: unknown;
 }
@@ -97,6 +100,14 @@ function responseString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && value.length <= 8_192;
 }
 
+function responseDeploymentMode(value: unknown): StudioDeploymentMode | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  return normalized === "dedicated" || normalized === "shared"
+    ? normalized
+    : null;
+}
+
 function validateAuthorizedResponse(
   payload: DashboardHandoffResponse | null,
   claims: StudioHandoffClaims,
@@ -104,6 +115,7 @@ function validateAuthorizedResponse(
 ): {
   connectionUri: string;
   databaseName: string;
+  deploymentMode: StudioDeploymentMode;
   metadata: ReturnType<typeof validateConnectionTarget>;
 } {
   if (
@@ -120,6 +132,16 @@ function validateAuthorizedResponse(
       "DASHBOARD_REDEMPTION",
       "HANDOFF_CONNECTION_INVALID",
       "Dashboard returned an invalid Studio handoff response. Return to Dashboard and try again.",
+      status,
+    );
+  }
+
+  const deploymentMode = responseDeploymentMode(payload.deploymentMode);
+  if (!deploymentMode) {
+    throw new StudioHandoffError(
+      "DASHBOARD_REDEMPTION",
+      "DEPLOYMENT_MODE_UNRESOLVED",
+      "Dashboard did not provide a verified deployment mode for this Studio handoff.",
       status,
     );
   }
@@ -158,6 +180,7 @@ function validateAuthorizedResponse(
   return {
     connectionUri: payload.connectionUri,
     databaseName: payload.databaseName,
+    deploymentMode,
     metadata,
   };
 }
@@ -170,6 +193,7 @@ function validateAuthorizedResponse(
 export async function exchangeStudioHandoff(ticket: string): Promise<{
   connectionUri: string;
   databaseName: string;
+  deploymentMode: StudioDeploymentMode;
   instanceId: string;
   claims: StudioHandoffClaims;
 }> {
@@ -333,10 +357,12 @@ export async function exchangeStudioHandoff(ticket: string): Promise<{
       host: authorizedResponse.metadata.host,
       port: authorizedResponse.metadata.port,
       expectedDatabaseName: authorizedResponse.databaseName,
+      deploymentMode: authorizedResponse.deploymentMode,
     });
     return {
       connectionUri: authorizedResponse.connectionUri,
       databaseName: authorizedResponse.databaseName,
+      deploymentMode: authorizedResponse.deploymentMode,
       instanceId: claims.instanceId,
       claims,
     };

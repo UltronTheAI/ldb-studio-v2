@@ -63,6 +63,7 @@ export type DatabaseScopeErrorCode =
   | "ALLOCATION_METADATA_UNAVAILABLE"
   | "ALLOCATION_ENDPOINT_UNSUPPORTED"
   | "DATABASE_SCOPE_MISMATCH"
+  | "DEPLOYMENT_MODE_UNRESOLVED"
   | "DATABASE_SCOPE_VERIFICATION_FAILED";
 
 export interface DatabaseScopeDiagnosticContext {
@@ -153,6 +154,13 @@ export interface StudioDiagnosticInput {
   readonly returnedDatabaseNames?: readonly string[] | null;
   readonly errorClassification?: string | null;
   readonly driverErrorCode?: string | null;
+  readonly rpcMethod?: string | null;
+  readonly rpcPath?: string | null;
+  readonly rpcPhase?: "before" | "after" | null;
+  readonly grpcStatusName?: string | null;
+  readonly grpcTls?: boolean | null;
+  readonly transport?: string | null;
+  readonly rpcErrorDetails?: string | null;
   readonly skipped?: boolean;
 }
 
@@ -210,6 +218,13 @@ export function emitStudioDiagnostic(input: StudioDiagnosticInput): void {
     allocationMetadataAvailable: input.allocationMetadataAvailable ?? null,
     returnedDatabaseNames: input.returnedDatabaseNames ?? [],
     errorClassification: input.errorClassification ?? null,
+    rpcMethod: input.rpcMethod ?? null,
+    rpcPath: input.rpcPath ?? null,
+    rpcPhase: input.rpcPhase ?? null,
+    grpcStatusName: input.grpcStatusName ?? diagnosticErrorField(input.error, "grpcStatusName") ?? null,
+    grpcTls: input.grpcTls ?? null,
+    transport: input.transport ?? null,
+    rpcErrorDetails: input.rpcErrorDetails ?? null,
   }));
 }
 
@@ -221,10 +236,18 @@ export function redactMessage(message: string): string {
 
 export function mapStudioError(error: unknown): StudioErrorDescriptor {
   if (error instanceof DatabaseScopeVerificationError) {
+    const original = error.originalError && typeof error.originalError === "object"
+      ? error.originalError as Record<string, unknown>
+      : undefined;
     return {
       title: "Database scope verification failed",
       message: error.message,
       code: error.code,
+      grpcStatus: typeof original?.grpcStatusName === "string" ? original.grpcStatusName : undefined,
+      grpcStatusCode: typeof original?.grpcStatusCode === "number" ? original.grpcStatusCode : undefined,
+      serverCode: typeof original?.serverCode === "string" ? original.serverCode : undefined,
+      operation: typeof original?.operation === "string" ? original.operation : undefined,
+      endpoint: typeof original?.endpoint === "string" ? original.endpoint : undefined,
       isAuthorizationError: error.code === "DATABASE_ACCESS_DENIED" || error.code === "DATABASE_SCOPE_MISMATCH",
     };
   }

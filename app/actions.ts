@@ -318,6 +318,12 @@ export async function redeemStudioHandoffAction(params: {
             code: "DATABASE_SCOPE_MISMATCH",
           };
         }
+        if (error.code === "DEPLOYMENT_MODE_UNRESOLVED") {
+          return {
+            message: "Dashboard did not provide a verified deployment mode for this Studio handoff. Return to Dashboard and open Studio again.",
+            code: "DEPLOYMENT_MODE_UNRESOLVED",
+          };
+        }
         return {
           message: "Studio could not verify access to the assigned database. Return to Dashboard and open Studio again.",
           code: "DATABASE_SCOPE_VERIFICATION_FAILED",
@@ -338,8 +344,11 @@ export async function redeemStudioHandoffAction(params: {
   };
 
   try {
-    const { connectionUri, databaseName } = await exchangeStudioHandoff(params.token);
-    const connection = await establishStudioSession(connectionUri, { expectedDatabaseName: databaseName });
+    const { connectionUri, databaseName, deploymentMode } = await exchangeStudioHandoff(params.token);
+    const connection = await establishStudioSession(connectionUri, {
+      expectedDatabaseName: databaseName,
+      deploymentMode,
+    });
     emitStudioDiagnostic({
       stage: "WORKSPACE_REDIRECT",
       success: true,

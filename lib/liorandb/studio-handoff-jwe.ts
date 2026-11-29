@@ -6,6 +6,8 @@ export const STUDIO_HANDOFF_JWE_TYP = "liorandb-studio-handoff+jwe";
 const MAX_HANDOFF_TICKET_LENGTH = 16_384;
 const MAX_HANDOFF_LIFETIME_SECONDS = 60;
 
+export type StudioDeploymentMode = "dedicated" | "shared";
+
 export interface StudioHandoffClaims {
   readonly customerId: string;
   readonly instanceId: string;
