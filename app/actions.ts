@@ -21,7 +21,12 @@ import type {
 } from "@liorandb/driver";
 
 import { withLioranClient } from "@/lib/liorandb/client";
-import { mapStudioError, StudioPermissionError, type StudioErrorDescriptor } from "@/lib/liorandb/errors";
+import {
+  emitStudioDiagnostic,
+  mapStudioError,
+  StudioPermissionError,
+  type StudioErrorDescriptor,
+} from "@/lib/liorandb/errors";
 import { resolveDatabaseContext } from "@/lib/liorandb/discovery";
 import { exchangeStudioHandoff, StudioHandoffError } from "@/lib/liorandb/handoff";
 import { parseJsonValue } from "@/lib/liorandb/json";
@@ -209,7 +214,15 @@ export async function connectAction(formData: FormData): Promise<void> {
   const connectionUri = formString(formData, "connectionUri");
 
   try {
-    await establishStudioSession(connectionUri);
+    const connection = await establishStudioSession(connectionUri);
+    emitStudioDiagnostic({
+      stage: "WORKSPACE_REDIRECT",
+      success: true,
+      durationMs: 0,
+      host: connection.host,
+      port: connection.port,
+      expectedDatabaseName: connection.database,
+    });
   } catch (error) {
     const mapped = mapStudioError(error);
     redirectWithMessage("/", "error", `${mapped.title}: ${mapped.message}`);
@@ -224,6 +237,14 @@ export async function autoConnectAction(params: {
   const start = Date.now();
   try {
     const connection = await establishStudioSession(params.connectionUri);
+    emitStudioDiagnostic({
+      stage: "WORKSPACE_REDIRECT",
+      success: true,
+      durationMs: 0,
+      host: connection.host,
+      port: connection.port,
+      expectedDatabaseName: connection.database,
+    });
 
     return {
       ok: true,
@@ -255,22 +276,29 @@ export async function redeemStudioHandoffAction(params: {
     code: string;
   } => {
     switch (error.stage) {
-      case "connection_uri_validation":
+      case "URI_NORMALIZATION":
+      case "URI_VALIDATION":
         return {
           message: "Dashboard returned a database connection that Studio cannot use. Return to Dashboard and open Studio again.",
           code: "HANDOFF_CONNECTION_INVALID",
         };
-      case "principal_authentication":
+      case "PRINCIPAL_AUTHENTICATION":
         return {
           message: "The assigned LioranDB credentials or logical database scope were rejected by the server. Return to Dashboard and open Studio again.",
           code: "DATABASE_AUTH_FAILED",
         };
-      case "grpc_connection":
+      case "DATABASE_SCOPE_VERIFICATION":
+        return {
+          message: "The authenticated principal is not authorized for the assigned database. Return to Dashboard and open Studio again.",
+          code: "DATABASE_SCOPE_FAILED",
+        };
+      case "DRIVER_INITIALIZATION":
+      case "GRPC_CONNECTION":
         return {
           message: "Studio could not connect to the assigned LioranDB instance. Check its status in Dashboard and open Studio again.",
           code: "GRPC_CONNECTION_FAILED",
         };
-      case "studio_session_creation":
+      case "SESSION_CREATION":
         return {
           message: "LioranDB authentication succeeded, but Studio could not create its secure session. Return to Dashboard and open Studio again.",
           code: "STUDIO_SESSION_FAILED",
@@ -280,7 +308,15 @@ export async function redeemStudioHandoffAction(params: {
 
   try {
     const { connectionUri, databaseName } = await exchangeStudioHandoff(params.token);
-    await establishStudioSession(connectionUri, { expectedDatabaseName: databaseName });
+    const connection = await establishStudioSession(connectionUri, { expectedDatabaseName: databaseName });
+    emitStudioDiagnostic({
+      stage: "WORKSPACE_REDIRECT",
+      success: true,
+      durationMs: 0,
+      host: connection.host,
+      port: connection.port,
+      expectedDatabaseName: databaseName,
+    });
     return {
       ok: true,
       data: { success: true },
@@ -327,7 +363,7 @@ export async function redeemStudioHandoffAction(params: {
         title: "Dashboard handoff failed",
         message: "Studio could not complete the Dashboard handoff. Return to Dashboard and open Studio again.",
         code: "HANDOFF_FAILED",
-        stage: "dashboard_exchange",
+        stage: "DASHBOARD_REDEMPTION",
         retryable: false,
       },
       durationMs: Date.now() - start,

@@ -1,5 +1,9 @@
 import { validateConnectionTarget } from "./connection";
 import {
+  emitStudioDiagnostic,
+  type StudioDiagnosticStage,
+} from "./errors";
+import {
   decryptAndValidateStudioHandoff,
   StudioHandoffJweError,
   type StudioHandoffClaims,
@@ -8,15 +12,7 @@ import {
 const DEFAULT_DASHBOARD_ORIGIN = "https://app.liorandb.com";
 const HANDOFF_TIMEOUT_MS = 8_000;
 
-export type StudioHandoffStage =
-  | "handoff_validation"
-  | "dashboard_exchange"
-  | "handoff_response_validation"
-  | "connection_uri_validation"
-  | "grpc_connection"
-  | "principal_authentication"
-  | "studio_session_creation"
-  | "workspace_initialization";
+export type StudioHandoffStage = StudioDiagnosticStage;
 
 export type StudioHandoffErrorCode =
   | "HANDOFF_INVALID"
@@ -53,7 +49,7 @@ function dashboardHandoffEndpoint(): string {
     origin = new URL(configuredOrigin);
   } catch {
     throw new StudioHandoffError(
-      "dashboard_exchange",
+      "DASHBOARD_REDEMPTION",
       "DASHBOARD_UNAVAILABLE",
       "Studio handoff is not configured correctly.",
     );
@@ -61,7 +57,7 @@ function dashboardHandoffEndpoint(): string {
 
   if (origin.protocol !== "https:") {
     throw new StudioHandoffError(
-      "dashboard_exchange",
+      "DASHBOARD_REDEMPTION",
       "DASHBOARD_UNAVAILABLE",
       "Studio handoff is not configured correctly.",
     );
@@ -74,7 +70,7 @@ function validateHandoffTicket(ticket: string): string {
   const normalized = ticket.trim();
   if (normalized.length === 0 || normalized.length > 16_384) {
     throw new StudioHandoffError(
-      "handoff_validation",
+      "JWE_DECRYPTION",
       "HANDOFF_INVALID",
       "This Studio handoff is invalid or has expired. Return to Dashboard and open Studio again.",
     );
@@ -105,7 +101,11 @@ function validateAuthorizedResponse(
   payload: DashboardHandoffResponse | null,
   claims: StudioHandoffClaims,
   status: number,
-): string {
+): {
+  connectionUri: string;
+  databaseName: string;
+  metadata: ReturnType<typeof validateConnectionTarget>;
+} {
   if (
     !payload ||
     !responseString(payload.connectionUri) ||
@@ -117,28 +117,49 @@ function validateAuthorizedResponse(
     (payload.jti !== undefined && payload.jti !== claims.jti)
   ) {
     throw new StudioHandoffError(
-      "handoff_response_validation",
+      "DASHBOARD_REDEMPTION",
       "HANDOFF_CONNECTION_INVALID",
       "Dashboard returned an invalid Studio handoff response. Return to Dashboard and try again.",
       status,
     );
   }
 
+  const validationStartedAt = Date.now();
+  let metadata: ReturnType<typeof validateConnectionTarget>;
   try {
-    const metadata = validateConnectionTarget(payload.connectionUri);
+    metadata = validateConnectionTarget(payload.connectionUri);
     if (metadata.database && metadata.database !== claims.databaseName) {
       throw new Error("Database scope did not match the allocated database.");
     }
-  } catch {
+    emitStudioDiagnostic({
+      stage: "URI_VALIDATION",
+      success: true,
+      durationMs: Date.now() - validationStartedAt,
+      host: metadata.host,
+      port: metadata.port,
+      expectedDatabaseName: claims.databaseName,
+    });
+  } catch (error) {
+    emitStudioDiagnostic({
+      stage: "URI_VALIDATION",
+      success: false,
+      durationMs: Date.now() - validationStartedAt,
+      error,
+      expectedDatabaseName: claims.databaseName,
+    });
     throw new StudioHandoffError(
-      "connection_uri_validation",
+      "URI_VALIDATION",
       "HANDOFF_CONNECTION_INVALID",
       "Dashboard returned an invalid database connection. Return to Dashboard and try again.",
       status,
     );
   }
 
-  return payload.connectionUri;
+  return {
+    connectionUri: payload.connectionUri,
+    databaseName: payload.databaseName,
+    metadata,
+  };
 }
 
 /**
@@ -152,21 +173,51 @@ export async function exchangeStudioHandoff(ticket: string): Promise<{
   instanceId: string;
   claims: StudioHandoffClaims;
 }> {
-  const normalizedTicket = validateHandoffTicket(ticket);
+  const ticketStartedAt = Date.now();
+  let normalizedTicket: string;
+  try {
+    normalizedTicket = validateHandoffTicket(ticket);
+    emitStudioDiagnostic({
+      stage: "JWE_DECRYPTION",
+      success: true,
+      durationMs: Date.now() - ticketStartedAt,
+    });
+  } catch (error) {
+    emitStudioDiagnostic({
+      stage: "JWE_DECRYPTION",
+      success: false,
+      durationMs: Date.now() - ticketStartedAt,
+      error,
+    });
+    throw error;
+  }
   let claims: StudioHandoffClaims;
 
+  const decryptionStartedAt = Date.now();
   try {
     claims = await decryptAndValidateStudioHandoff(normalizedTicket);
+    emitStudioDiagnostic({
+      stage: "JWE_DECRYPTION",
+      success: true,
+      durationMs: Date.now() - decryptionStartedAt,
+      expectedDatabaseName: claims.databaseName,
+    });
   } catch (error) {
+    emitStudioDiagnostic({
+      stage: "JWE_DECRYPTION",
+      success: false,
+      durationMs: Date.now() - decryptionStartedAt,
+      error,
+    });
     if (error instanceof StudioHandoffJweError) {
       throw new StudioHandoffError(
-        "handoff_validation",
+        "JWE_DECRYPTION",
         error.code,
         error.message,
       );
     }
     throw new StudioHandoffError(
-      "handoff_validation",
+      "JWE_DECRYPTION",
       "HANDOFF_DECRYPTION_FAILED",
       "Studio could not decrypt the Dashboard handoff.",
     );
@@ -174,14 +225,30 @@ export async function exchangeStudioHandoff(ticket: string): Promise<{
 
   // Validate the authenticated URI before redemption, but never use it as
   // proof of current authorization. Dashboard remains the source of truth.
+  const claimUriValidationStartedAt = Date.now();
   try {
     const metadata = validateConnectionTarget(claims.connectionUri);
     if (metadata.database && metadata.database !== claims.databaseName) {
       throw new Error("Database scope did not match the handoff.");
     }
-  } catch {
+    emitStudioDiagnostic({
+      stage: "URI_VALIDATION",
+      success: true,
+      durationMs: Date.now() - claimUriValidationStartedAt,
+      host: metadata.host,
+      port: metadata.port,
+      expectedDatabaseName: claims.databaseName,
+    });
+  } catch (error) {
+    emitStudioDiagnostic({
+      stage: "URI_VALIDATION",
+      success: false,
+      durationMs: Date.now() - claimUriValidationStartedAt,
+      error,
+      expectedDatabaseName: claims.databaseName,
+    });
     throw new StudioHandoffError(
-      "connection_uri_validation",
+      "URI_VALIDATION",
       "HANDOFF_CONNECTION_INVALID",
       "The Dashboard handoff contains an invalid database connection. Return to Dashboard and try again.",
     );
@@ -189,6 +256,7 @@ export async function exchangeStudioHandoff(ticket: string): Promise<{
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), HANDOFF_TIMEOUT_MS);
+  const redemptionStartedAt = Date.now();
 
   try {
     let response: Response;
@@ -208,7 +276,7 @@ export async function exchangeStudioHandoff(ticket: string): Promise<{
       });
     } catch {
       throw new StudioHandoffError(
-        "dashboard_exchange",
+        "DASHBOARD_REDEMPTION",
         "DASHBOARD_UNAVAILABLE",
         "Studio could not reach Dashboard to complete the handoff. Return to Dashboard and open Studio again.",
       );
@@ -218,7 +286,7 @@ export async function exchangeStudioHandoff(ticket: string): Promise<{
     const returnedCode = dashboardErrorCode(payload);
     if (returnedCode === "HANDOFF_REPLAYED") {
       throw new StudioHandoffError(
-        "dashboard_exchange",
+        "DASHBOARD_REDEMPTION",
         "HANDOFF_REPLAYED",
         "This Studio handoff was already used. Return to Dashboard and open Studio again.",
         response.status,
@@ -226,7 +294,7 @@ export async function exchangeStudioHandoff(ticket: string): Promise<{
     }
     if (returnedCode === "HANDOFF_EXPIRED") {
       throw new StudioHandoffError(
-        "dashboard_exchange",
+        "DASHBOARD_REDEMPTION",
         "HANDOFF_EXPIRED",
         "This Studio handoff is expired. Return to Dashboard and open Studio again.",
         response.status,
@@ -234,7 +302,7 @@ export async function exchangeStudioHandoff(ticket: string): Promise<{
     }
     if (response.status === 401) {
       throw new StudioHandoffError(
-        "dashboard_exchange",
+        "DASHBOARD_REDEMPTION",
         "HANDOFF_EXPIRED",
         "This Studio handoff is invalid, expired, or was already used. Return to Dashboard and open Studio again.",
         response.status,
@@ -242,7 +310,7 @@ export async function exchangeStudioHandoff(ticket: string): Promise<{
     }
     if (response.status === 409) {
       throw new StudioHandoffError(
-        "dashboard_exchange",
+        "DASHBOARD_REDEMPTION",
         "HANDOFF_REPLAYED",
         "This Studio handoff was already used or is no longer available. Return to Dashboard and open Studio again.",
         response.status,
@@ -250,20 +318,37 @@ export async function exchangeStudioHandoff(ticket: string): Promise<{
     }
     if (!response.ok) {
       throw new StudioHandoffError(
-        "dashboard_exchange",
+        "DASHBOARD_REDEMPTION",
         "DASHBOARD_HTTP_ERROR",
         "Dashboard could not complete the Studio handoff. Return to Dashboard and try again.",
         response.status,
       );
     }
 
-    const connectionUri = validateAuthorizedResponse(payload, claims, response.status);
+    const authorizedResponse = validateAuthorizedResponse(payload, claims, response.status);
+    emitStudioDiagnostic({
+      stage: "DASHBOARD_REDEMPTION",
+      success: true,
+      durationMs: Date.now() - redemptionStartedAt,
+      host: authorizedResponse.metadata.host,
+      port: authorizedResponse.metadata.port,
+      expectedDatabaseName: authorizedResponse.databaseName,
+    });
     return {
-      connectionUri,
-      databaseName: claims.databaseName,
+      connectionUri: authorizedResponse.connectionUri,
+      databaseName: authorizedResponse.databaseName,
       instanceId: claims.instanceId,
       claims,
     };
+  } catch (error) {
+    emitStudioDiagnostic({
+      stage: "DASHBOARD_REDEMPTION",
+      success: false,
+      durationMs: Date.now() - redemptionStartedAt,
+      error,
+      expectedDatabaseName: claims.databaseName,
+    });
+    throw error;
   } finally {
     clearTimeout(timeout);
   }

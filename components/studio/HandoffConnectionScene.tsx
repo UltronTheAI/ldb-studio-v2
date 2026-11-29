@@ -21,7 +21,7 @@ export function HandoffConnectionScene() {
       void redeemStudioHandoffAction({ token }).then((result) => {
         if (result.ok) {
           setStatus("success");
-          window.setTimeout(() => window.location.replace("/"), 450);
+          window.location.replace("/");
           return;
         }
         setStatus("failed");

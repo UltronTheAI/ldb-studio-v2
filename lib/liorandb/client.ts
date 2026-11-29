@@ -8,6 +8,7 @@ import {
   type TransportResponseDiagnostics,
 } from "@liorandb/driver";
 import { normalizeConnectionUri, validateConnectionTarget } from "./connection";
+import type { StudioDiagnosticStage } from "./errors";
 
 export interface DiagnosticEvent {
   readonly durationMs: number;
@@ -21,6 +22,14 @@ export interface DiagnosticEvent {
 export interface ClientExecutionOptions {
   readonly allowLocal?: boolean;
   readonly sessionId?: string;
+  readonly onStage?: (event: ClientStageEvent) => void;
+}
+
+export interface ClientStageEvent {
+  readonly stage: Extract<StudioDiagnosticStage, "DRIVER_INITIALIZATION" | "GRPC_CONNECTION">;
+  readonly success: boolean;
+  readonly durationMs: number;
+  readonly error?: unknown;
 }
 
 interface PooledClient {
@@ -60,10 +69,46 @@ function sweepIdleClients(): void {
   }
 }
 
+function createConfiguredClient(
+  normalizedConnectionUri: string,
+  options?: Pick<ClientExecutionOptions, "allowLocal" | "onStage">,
+): LioranDBClient {
+  const initializationStartedAt = Date.now();
+  try {
+    const client = new LioranDBClient(normalizedConnectionUri, {
+      logoutOnClose: false,
+      transport: "grpc",
+      allowHttpFallback: false,
+      grpcChannels: 1,
+    });
+
+    if (client.options.transport !== "grpc" || client.options.allowHttpFallback !== false) {
+      throw new ConfigurationError(
+        "LioranDB Studio enforces exclusive gRPC transport with HTTP fallback disabled.",
+      );
+    }
+
+    options?.onStage?.({
+      stage: "DRIVER_INITIALIZATION",
+      success: true,
+      durationMs: Date.now() - initializationStartedAt,
+    });
+    return client;
+  } catch (error) {
+    options?.onStage?.({
+      stage: "DRIVER_INITIALIZATION",
+      success: false,
+      durationMs: Date.now() - initializationStartedAt,
+      error,
+    });
+    throw error;
+  }
+}
+
 async function initializePooledClient(
   sessionId: string,
   connectionUri: string,
-  options?: { readonly allowLocal?: boolean },
+  options?: ClientExecutionOptions,
 ): Promise<PooledClient> {
   if (clientPool.size >= MAX_POOLED_CLIENTS) {
     let oldestKey: string | null = null;
@@ -83,18 +128,7 @@ async function initializePooledClient(
 
   const normalizedConnectionUri = normalizeConnectionUri(connectionUri);
   validateConnectionTarget(normalizedConnectionUri, options);
-  const client = new LioranDBClient(normalizedConnectionUri, {
-    logoutOnClose: false,
-    transport: "grpc",
-    allowHttpFallback: false,
-    grpcChannels: 1,
-  });
-
-  if (client.options.transport !== "grpc" || client.options.allowHttpFallback !== false) {
-    throw new ConfigurationError(
-      "LioranDB Studio enforces exclusive gRPC transport with HTTP fallback disabled.",
-    );
-  }
+  const client = createConfiguredClient(normalizedConnectionUri, options);
 
   const activeDiagnostics = new Set<DiagnosticEvent[]>();
   client.setResponseObserver((event: TransportResponseDiagnostics) => {
@@ -110,7 +144,23 @@ async function initializePooledClient(
   });
 
   try {
-    await client.connect();
+    const connectionStartedAt = Date.now();
+    try {
+      await client.connect();
+      options?.onStage?.({
+        stage: "GRPC_CONNECTION",
+        success: true,
+        durationMs: Date.now() - connectionStartedAt,
+      });
+    } catch (error) {
+      options?.onStage?.({
+        stage: "GRPC_CONNECTION",
+        success: false,
+        durationMs: Date.now() - connectionStartedAt,
+        error,
+      });
+      throw error;
+    }
     const entry: PooledClient = {
       client,
       sessionId,
@@ -169,24 +219,13 @@ export function getClientPoolStats(): { size: number; activeSessions: string[] }
 export async function createLioranClient(
   connectionUri: string,
   diagnostics?: DiagnosticEvent[],
-  options?: { readonly allowLocal?: boolean },
+  options?: Pick<ClientExecutionOptions, "allowLocal" | "onStage">,
 ): Promise<LioranDBClient> {
   // Validate the target address before attempting any network connection
   const normalizedConnectionUri = normalizeConnectionUri(connectionUri);
   validateConnectionTarget(normalizedConnectionUri, options);
 
-  const client = new LioranDBClient(normalizedConnectionUri, {
-    logoutOnClose: false,
-    transport: "grpc",
-    allowHttpFallback: false,
-    grpcChannels: 1, // One channel is sufficient for Studio's bounded request scheduler
-  });
-
-  if (client.options.transport !== "grpc" || client.options.allowHttpFallback !== false) {
-    throw new ConfigurationError(
-      "LioranDB Studio enforces exclusive gRPC transport with HTTP fallback disabled.",
-    );
-  }
+  const client = createConfiguredClient(normalizedConnectionUri, options);
 
   if (diagnostics) {
     client.setResponseObserver((event: TransportResponseDiagnostics) => {
@@ -201,8 +240,25 @@ export async function createLioranClient(
     });
   }
 
-  await client.connect();
-  return client;
+  const connectionStartedAt = Date.now();
+  try {
+    await client.connect();
+    options?.onStage?.({
+      stage: "GRPC_CONNECTION",
+      success: true,
+      durationMs: Date.now() - connectionStartedAt,
+    });
+    return client;
+  } catch (error) {
+    options?.onStage?.({
+      stage: "GRPC_CONNECTION",
+      success: false,
+      durationMs: Date.now() - connectionStartedAt,
+      error,
+    });
+    await client.close().catch(() => {});
+    throw error;
+  }
 }
 
 export async function withLioranClient<T>(

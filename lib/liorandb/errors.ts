@@ -86,6 +86,59 @@ export interface StudioErrorDescriptor {
   readonly isAuthorizationError?: boolean;
 }
 
+export type StudioDiagnosticStage =
+  | "JWE_DECRYPTION"
+  | "DASHBOARD_REDEMPTION"
+  | "URI_NORMALIZATION"
+  | "URI_VALIDATION"
+  | "DRIVER_INITIALIZATION"
+  | "GRPC_CONNECTION"
+  | "PRINCIPAL_AUTHENTICATION"
+  | "DATABASE_SCOPE_VERIFICATION"
+  | "SESSION_CREATION"
+  | "WORKSPACE_REDIRECT";
+
+export interface StudioDiagnosticInput {
+  readonly stage: StudioDiagnosticStage;
+  readonly success: boolean;
+  readonly durationMs: number;
+  readonly error?: unknown;
+  readonly host?: string | null;
+  readonly port?: number | null;
+  readonly expectedDatabaseName?: string | null;
+  readonly skipped?: boolean;
+}
+
+function diagnosticErrorField(error: unknown, field: string): unknown {
+  if (!error || typeof error !== "object") return undefined;
+  return (error as Record<string, unknown>)[field];
+}
+
+/** Emits metadata-only diagnostics. Never include URI, credentials, tokens, or secrets. */
+export function emitStudioDiagnostic(input: StudioDiagnosticInput): void {
+  const errorClass = input.error instanceof Error
+    ? input.error.name
+    : input.error === undefined
+      ? null
+      : typeof input.error;
+  const driverErrorCode = diagnosticErrorField(input.error, "code");
+  const grpcStatusCode = diagnosticErrorField(input.error, "grpcStatusCode");
+
+  console.info(JSON.stringify({
+    event: "studio.authentication",
+    stage: input.stage,
+    success: input.success,
+    skipped: input.skipped ?? false,
+    durationMs: input.durationMs,
+    errorClass,
+    driverErrorCode: typeof driverErrorCode === "string" ? driverErrorCode : null,
+    grpcStatusCode: typeof grpcStatusCode === "number" ? grpcStatusCode : null,
+    hostname: input.host ?? null,
+    port: input.port ?? null,
+    expectedDatabaseName: input.expectedDatabaseName ?? null,
+  }));
+}
+
 export function redactMessage(message: string): string {
   return message
     .replace(/:\/\/([^:@\s]+):([^@\s]+)@/g, "://$1:***@")
