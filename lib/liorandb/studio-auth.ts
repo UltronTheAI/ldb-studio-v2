@@ -40,11 +40,11 @@ export class StudioAuthenticationError extends Error {
     this.code = code;
     this.descriptor = {
       ...(descriptor ?? { title: "Connection failed", message, code }),
-      title: stage === "PRINCIPAL_AUTHENTICATION"
+      title: stage === "HTTPS_AUTHENTICATION" || stage === "AUTH_TOKEN_RECEIVED" || stage === "PRINCIPAL_AUTHENTICATION"
         ? "LioranDB authentication failed"
         : stage === "DATABASE_SCOPE_VERIFICATION"
           ? "Database access verification failed"
-          : stage === "GRPC_CONNECTION" || stage === "DRIVER_INITIALIZATION"
+          : stage === "GRPC_CONNECTION" || stage === "GRPC_CHANNEL_INITIALIZATION" || stage === "DRIVER_INITIALIZATION"
           ? "LioranDB connection failed"
           : stage === "SESSION_CREATION"
             ? "Studio session could not be created"
@@ -222,6 +222,9 @@ export async function establishStudioSession(
       return authenticatedPrincipal;
     }, {
       onStage: (event) => {
+        if (!event.success && event.stage !== "AUTH_TOKEN_RECEIVED") {
+          activeStage = event.stage;
+        }
         emitStudioDiagnostic({
           stage: event.stage,
           success: event.success,
@@ -229,6 +232,7 @@ export async function establishStudioSession(
           error: event.error,
           host: metadata.host,
           port: metadata.port,
+          skipped: event.skipped,
           expectedDatabaseName,
         });
       },
@@ -242,14 +246,18 @@ export async function establishStudioSession(
       mapped.title.toLowerCase().includes("authentication");
     throw new StudioAuthenticationError(
       failedStage,
-      failedStage === "PRINCIPAL_AUTHENTICATION"
+      failedStage === "HTTPS_AUTHENTICATION" || failedStage === "AUTH_TOKEN_RECEIVED"
+        ? "HTTPS_AUTHENTICATION_FAILED"
+        : failedStage === "PRINCIPAL_AUTHENTICATION"
         ? "PRINCIPAL_AUTHENTICATION_FAILED"
         : failedStage === "DATABASE_SCOPE_VERIFICATION"
           ? "DATABASE_SCOPE_VERIFICATION_FAILED"
           : authenticationRejected
             ? "PRINCIPAL_AUTHENTICATION_FAILED"
             : "GRPC_CONNECTION_FAILED",
-      failedStage === "PRINCIPAL_AUTHENTICATION"
+      failedStage === "HTTPS_AUTHENTICATION" || failedStage === "AUTH_TOKEN_RECEIVED"
+        ? "The LioranDB HTTPS authentication endpoint rejected the credentials."
+        : failedStage === "PRINCIPAL_AUTHENTICATION"
         ? "The LioranDB credentials were rejected by the server."
         : failedStage === "DATABASE_SCOPE_VERIFICATION"
           ? "The authenticated principal is not authorized for the assigned database."

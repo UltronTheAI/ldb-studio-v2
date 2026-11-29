@@ -24,6 +24,33 @@ export interface SanitizedConnectionMetadata {
   readonly isLocal: boolean;
 }
 
+const LIORANDB_GRPC_HOST_SUFFIX = ".grpc.liorandb.com";
+const LIORANDB_AUTH_HOST_SUFFIX = ".db.liorandb.com";
+
+/**
+ * Dashboard may hand off the public operation alias. The driver needs the
+ * HTTPS service host as its URI authority so it can authenticate and discover
+ * the authoritative gRPC address from /v1.
+ */
+function normalizeAuthenticationEndpoint(connectionUri: string): string {
+  try {
+    const parsed = new URL(connectionUri);
+    if (!parsed.protocol.startsWith("liorandb")) {
+      return connectionUri;
+    }
+
+    const hostname = parsed.hostname.toLowerCase();
+    if (!hostname.endsWith(LIORANDB_GRPC_HOST_SUFFIX)) {
+      return connectionUri;
+    }
+
+    parsed.hostname = `${hostname.slice(0, -LIORANDB_GRPC_HOST_SUFFIX.length)}${LIORANDB_AUTH_HOST_SUFFIX}`;
+    return parsed.toString();
+  } catch {
+    return connectionUri;
+  }
+}
+
 /**
  * Accept the older local URI layout `user@password:host:port` and normalize
  * it to the driver format `user:password@host:port`.
@@ -41,7 +68,7 @@ export function normalizeConnectionUri(connectionUri: string): string {
   }
   const schemeMatch = trimmed.match(/^(liorandb(?:\+https?)?):\/\//i);
   if (!schemeMatch) {
-    return trimmed;
+    return normalizeAuthenticationEndpoint(trimmed);
   }
 
   const authorityStart = schemeMatch[0].length;
@@ -52,7 +79,7 @@ export function normalizeConnectionUri(connectionUri: string): string {
   const atIndex = authority.indexOf("@");
 
   if (atIndex <= 0) {
-    return trimmed;
+    return normalizeAuthenticationEndpoint(trimmed);
   }
 
   const username = authority.slice(0, atIndex);
@@ -68,17 +95,19 @@ export function normalizeConnectionUri(connectionUri: string): string {
     portSeparator <= passwordSeparator + 1 ||
     portSeparator === legacyAuthority.length - 1
   ) {
-    return trimmed;
+    return normalizeAuthenticationEndpoint(trimmed);
   }
 
   const password = legacyAuthority.slice(0, passwordSeparator);
   const host = legacyAuthority.slice(passwordSeparator + 1, portSeparator);
   const port = legacyAuthority.slice(portSeparator + 1);
   if (!host || !/^\d+$/.test(port)) {
-    return trimmed;
+    return normalizeAuthenticationEndpoint(trimmed);
   }
 
-  return `${trimmed.slice(0, authorityStart)}${username}:${password}@${host}:${port}${suffix}`;
+  return normalizeAuthenticationEndpoint(
+    `${trimmed.slice(0, authorityStart)}${username}:${password}@${host}:${port}${suffix}`,
+  );
 }
 
 export function trimIpv6Brackets(host: string): string {

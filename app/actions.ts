@@ -287,12 +287,19 @@ export async function redeemStudioHandoffAction(params: {
           message: "The assigned LioranDB credentials or logical database scope were rejected by the server. Return to Dashboard and open Studio again.",
           code: "DATABASE_AUTH_FAILED",
         };
+      case "HTTPS_AUTHENTICATION":
+      case "AUTH_TOKEN_RECEIVED":
+        return {
+          message: "The LioranDB HTTPS authentication endpoint rejected the assigned credentials. Return to Dashboard and open Studio again.",
+          code: "HTTPS_AUTH_FAILED",
+        };
       case "DATABASE_SCOPE_VERIFICATION":
         return {
           message: "The authenticated principal is not authorized for the assigned database. Return to Dashboard and open Studio again.",
           code: "DATABASE_SCOPE_FAILED",
         };
       case "DRIVER_INITIALIZATION":
+      case "GRPC_CHANNEL_INITIALIZATION":
       case "GRPC_CONNECTION":
         return {
           message: "Studio could not connect to the assigned LioranDB instance. Check its status in Dashboard and open Studio again.",

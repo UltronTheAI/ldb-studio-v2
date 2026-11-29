@@ -91,7 +91,10 @@ export type StudioDiagnosticStage =
   | "DASHBOARD_REDEMPTION"
   | "URI_NORMALIZATION"
   | "URI_VALIDATION"
+  | "HTTPS_AUTHENTICATION"
+  | "AUTH_TOKEN_RECEIVED"
   | "DRIVER_INITIALIZATION"
+  | "GRPC_CHANNEL_INITIALIZATION"
   | "GRPC_CONNECTION"
   | "PRINCIPAL_AUTHENTICATION"
   | "DATABASE_SCOPE_VERIFICATION"
@@ -105,6 +108,10 @@ export interface StudioDiagnosticInput {
   readonly error?: unknown;
   readonly host?: string | null;
   readonly port?: number | null;
+  readonly operationsHost?: string | null;
+  readonly operationsPort?: number | null;
+  readonly httpStatus?: number | null;
+  readonly grpcStatusCode?: number | null;
   readonly expectedDatabaseName?: string | null;
   readonly skipped?: boolean;
 }
@@ -112,6 +119,23 @@ export interface StudioDiagnosticInput {
 function diagnosticErrorField(error: unknown, field: string): unknown {
   if (!error || typeof error !== "object") return undefined;
   return (error as Record<string, unknown>)[field];
+}
+
+function diagnosticEndpoint(error: unknown): { host: string | null; port: number | null } {
+  const endpoint = diagnosticErrorField(error, "endpoint");
+  if (typeof endpoint !== "string" || endpoint.length === 0) {
+    return { host: null, port: null };
+  }
+
+  try {
+    const url = new URL(endpoint.includes("://") ? endpoint : `https://${endpoint}`);
+    return {
+      host: url.hostname || null,
+      port: url.port ? Number.parseInt(url.port, 10) : null,
+    };
+  } catch {
+    return { host: endpoint, port: null };
+  }
 }
 
 /** Emits metadata-only diagnostics. Never include URI, credentials, tokens, or secrets. */
@@ -122,7 +146,9 @@ export function emitStudioDiagnostic(input: StudioDiagnosticInput): void {
       ? null
       : typeof input.error;
   const driverErrorCode = diagnosticErrorField(input.error, "code");
-  const grpcStatusCode = diagnosticErrorField(input.error, "grpcStatusCode");
+  const grpcStatusCode = input.grpcStatusCode ?? diagnosticErrorField(input.error, "grpcStatusCode");
+  const httpStatus = input.httpStatus ?? diagnosticErrorField(input.error, "httpStatus");
+  const endpoint = diagnosticEndpoint(input.error);
 
   console.info(JSON.stringify({
     event: "studio.authentication",
@@ -132,9 +158,12 @@ export function emitStudioDiagnostic(input: StudioDiagnosticInput): void {
     durationMs: input.durationMs,
     errorClass,
     driverErrorCode: typeof driverErrorCode === "string" ? driverErrorCode : null,
+    httpStatus: typeof httpStatus === "number" ? httpStatus : null,
     grpcStatusCode: typeof grpcStatusCode === "number" ? grpcStatusCode : null,
-    hostname: input.host ?? null,
-    port: input.port ?? null,
+    authenticationHostname: input.host ?? null,
+    authenticationPort: input.port ?? null,
+    operationsHostname: input.operationsHost ?? endpoint.host,
+    operationsPort: input.operationsPort ?? endpoint.port,
     expectedDatabaseName: input.expectedDatabaseName ?? null,
   }));
 }

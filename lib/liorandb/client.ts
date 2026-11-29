@@ -4,6 +4,7 @@ import {
   ConnectionError,
   DnsResolutionError,
   LioranDBClient,
+  parseConnectionString,
   TlsError,
   type TransportResponseDiagnostics,
 } from "@liorandb/driver";
@@ -26,10 +27,24 @@ export interface ClientExecutionOptions {
 }
 
 export interface ClientStageEvent {
-  readonly stage: Extract<StudioDiagnosticStage, "DRIVER_INITIALIZATION" | "GRPC_CONNECTION">;
+  readonly stage: Extract<
+    StudioDiagnosticStage,
+    | "HTTPS_AUTHENTICATION"
+    | "AUTH_TOKEN_RECEIVED"
+    | "DRIVER_INITIALIZATION"
+    | "GRPC_CHANNEL_INITIALIZATION"
+    | "GRPC_CONNECTION"
+  >;
   readonly success: boolean;
   readonly durationMs: number;
   readonly error?: unknown;
+  readonly skipped?: boolean;
+}
+
+interface ConfiguredClient {
+  readonly client: LioranDBClient;
+  readonly username?: string;
+  readonly password?: string;
 }
 
 interface PooledClient {
@@ -72,10 +87,32 @@ function sweepIdleClients(): void {
 function createConfiguredClient(
   normalizedConnectionUri: string,
   options?: Pick<ClientExecutionOptions, "allowLocal" | "onStage">,
-): LioranDBClient {
+): ConfiguredClient {
   const initializationStartedAt = Date.now();
   try {
-    const client = new LioranDBClient(normalizedConnectionUri, {
+    const parsed = parseConnectionString(normalizedConnectionUri, {
+      transport: "grpc",
+      allowHttpFallback: false,
+      logoutOnClose: false,
+      grpcChannels: 1,
+    });
+    // Keep credentials out of the client config so connect() cannot attempt
+    // implicit authentication against the operation endpoint. Authenticate
+    // explicitly through the driver's HTTPS AuthService first.
+    const client = new LioranDBClient({
+      host: parsed.host,
+      port: parsed.port,
+      protocol: parsed.protocol,
+      database: parsed.database,
+      tls: parsed.tls,
+      timeoutMS: parsed.timeoutMS,
+      connectTimeoutMS: parsed.connectTimeoutMS,
+      requestTimeoutMS: parsed.requestTimeoutMS,
+      maxRetries: parsed.maxRetries,
+      retryDelayMS: parsed.retryDelayMS,
+      autoRefreshTokens: parsed.autoRefreshTokens,
+      appName: parsed.appName,
+      authSource: parsed.authSource,
       logoutOnClose: false,
       transport: "grpc",
       allowHttpFallback: false,
@@ -93,7 +130,11 @@ function createConfiguredClient(
       success: true,
       durationMs: Date.now() - initializationStartedAt,
     });
-    return client;
+    return {
+      client,
+      username: parsed.username,
+      password: parsed.password,
+    };
   } catch (error) {
     options?.onStage?.({
       stage: "DRIVER_INITIALIZATION",
@@ -101,6 +142,89 @@ function createConfiguredClient(
       durationMs: Date.now() - initializationStartedAt,
       error,
     });
+    throw error;
+  }
+}
+
+async function authenticateAndConnect(
+  configured: ConfiguredClient,
+  options?: Pick<ClientExecutionOptions, "onStage">,
+): Promise<LioranDBClient> {
+  const { client, username, password } = configured;
+
+  if (username && password) {
+    const authenticationStartedAt = Date.now();
+    try {
+      await client.auth.login(username, password);
+      options?.onStage?.({
+        stage: "HTTPS_AUTHENTICATION",
+        success: true,
+        durationMs: Date.now() - authenticationStartedAt,
+      });
+      options?.onStage?.({
+        stage: "AUTH_TOKEN_RECEIVED",
+        success: true,
+        durationMs: 0,
+      });
+    } catch (error) {
+      options?.onStage?.({
+        stage: "HTTPS_AUTHENTICATION",
+        success: false,
+        durationMs: Date.now() - authenticationStartedAt,
+        error,
+      });
+      options?.onStage?.({
+        stage: "AUTH_TOKEN_RECEIVED",
+        success: false,
+        durationMs: 0,
+        error,
+      });
+      await client.close().catch(() => {});
+      throw error;
+    }
+  } else {
+    options?.onStage?.({
+      stage: "HTTPS_AUTHENTICATION",
+      success: true,
+      skipped: true,
+      durationMs: 0,
+    });
+    options?.onStage?.({
+      stage: "AUTH_TOKEN_RECEIVED",
+      success: true,
+      skipped: true,
+      durationMs: 0,
+    });
+  }
+
+  const grpcStartedAt = Date.now();
+  try {
+    await client.connect();
+    options?.onStage?.({
+      stage: "GRPC_CHANNEL_INITIALIZATION",
+      success: true,
+      durationMs: Date.now() - grpcStartedAt,
+    });
+    options?.onStage?.({
+      stage: "GRPC_CONNECTION",
+      success: true,
+      durationMs: Date.now() - grpcStartedAt,
+    });
+    return client;
+  } catch (error) {
+    options?.onStage?.({
+      stage: "GRPC_CHANNEL_INITIALIZATION",
+      success: false,
+      durationMs: Date.now() - grpcStartedAt,
+      error,
+    });
+    options?.onStage?.({
+      stage: "GRPC_CONNECTION",
+      success: false,
+      durationMs: Date.now() - grpcStartedAt,
+      error,
+    });
+    await client.close().catch(() => {});
     throw error;
   }
 }
@@ -128,7 +252,8 @@ async function initializePooledClient(
 
   const normalizedConnectionUri = normalizeConnectionUri(connectionUri);
   validateConnectionTarget(normalizedConnectionUri, options);
-  const client = createConfiguredClient(normalizedConnectionUri, options);
+  const configured = createConfiguredClient(normalizedConnectionUri, options);
+  const client = configured.client;
 
   const activeDiagnostics = new Set<DiagnosticEvent[]>();
   client.setResponseObserver((event: TransportResponseDiagnostics) => {
@@ -144,23 +269,7 @@ async function initializePooledClient(
   });
 
   try {
-    const connectionStartedAt = Date.now();
-    try {
-      await client.connect();
-      options?.onStage?.({
-        stage: "GRPC_CONNECTION",
-        success: true,
-        durationMs: Date.now() - connectionStartedAt,
-      });
-    } catch (error) {
-      options?.onStage?.({
-        stage: "GRPC_CONNECTION",
-        success: false,
-        durationMs: Date.now() - connectionStartedAt,
-        error,
-      });
-      throw error;
-    }
+    await authenticateAndConnect(configured, options);
     const entry: PooledClient = {
       client,
       sessionId,
@@ -225,7 +334,8 @@ export async function createLioranClient(
   const normalizedConnectionUri = normalizeConnectionUri(connectionUri);
   validateConnectionTarget(normalizedConnectionUri, options);
 
-  const client = createConfiguredClient(normalizedConnectionUri, options);
+  const configured = createConfiguredClient(normalizedConnectionUri, options);
+  const client = configured.client;
 
   if (diagnostics) {
     client.setResponseObserver((event: TransportResponseDiagnostics) => {
@@ -240,22 +350,10 @@ export async function createLioranClient(
     });
   }
 
-  const connectionStartedAt = Date.now();
   try {
-    await client.connect();
-    options?.onStage?.({
-      stage: "GRPC_CONNECTION",
-      success: true,
-      durationMs: Date.now() - connectionStartedAt,
-    });
+    await authenticateAndConnect(configured, options);
     return client;
   } catch (error) {
-    options?.onStage?.({
-      stage: "GRPC_CONNECTION",
-      success: false,
-      durationMs: Date.now() - connectionStartedAt,
-      error,
-    });
     await client.close().catch(() => {});
     throw error;
   }
