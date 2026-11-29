@@ -54,6 +54,7 @@ export async function establishStudioSession(
   options?: { readonly expectedDatabaseName?: string },
 ): Promise<StudioConnectionResult> {
   const rawUri = normalizeConnectionUri(connectionUri);
+  const expectedDatabaseName = options?.expectedDatabaseName?.trim();
   if (!rawUri) {
     throw new StudioAuthenticationError(
       "connection_uri_validation",
@@ -67,8 +68,9 @@ export async function establishStudioSession(
   try {
     metadata = validateConnectionTarget(rawUri);
     if (
-      options?.expectedDatabaseName &&
-      metadata.database !== options.expectedDatabaseName
+      expectedDatabaseName &&
+      metadata.database &&
+      metadata.database !== expectedDatabaseName
     ) {
       throw new Error("The connection is not scoped to the allocated database.");
     }
@@ -84,7 +86,16 @@ export async function establishStudioSession(
 
   let principal;
   try {
-    principal = await withLioranClient(rawUri, async (client) => getStudioPrincipal(client));
+    principal = await withLioranClient(rawUri, async (client) => {
+      const authenticatedPrincipal = await getStudioPrincipal(client);
+      if (expectedDatabaseName) {
+        // A root-path URI has no database scope. Verify the authenticated
+        // principal can access the separately authorized allocation before it
+        // is copied into the Studio session metadata.
+        await client.db(expectedDatabaseName).listCollections();
+      }
+      return authenticatedPrincipal;
+    });
   } catch (error) {
     const mapped = mapStudioError(error);
     const authenticationRejected =
@@ -122,7 +133,10 @@ export async function establishStudioSession(
   }
 
   try {
-    await createStudioSession({ connectionUri: rawUri, principal, metadata });
+    const sessionMetadata = expectedDatabaseName
+      ? { ...metadata, database: expectedDatabaseName }
+      : metadata;
+    await createStudioSession({ connectionUri: rawUri, principal, metadata: sessionMetadata });
   } catch (error) {
     const mapped = mapStudioError(error);
     throw new StudioAuthenticationError(
@@ -132,5 +146,8 @@ export async function establishStudioSession(
       mapped,
     );
   }
-  return { host: metadata.host, database: metadata.database };
+  return {
+    host: metadata.host,
+    database: expectedDatabaseName ?? metadata.database,
+  };
 }

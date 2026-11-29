@@ -126,7 +126,7 @@ function validateAuthorizedResponse(
 
   try {
     const metadata = validateConnectionTarget(payload.connectionUri);
-    if (metadata.database !== claims.databaseName) {
+    if (metadata.database && metadata.database !== claims.databaseName) {
       throw new Error("Database scope did not match the allocated database.");
     }
   } catch {
@@ -176,7 +176,7 @@ export async function exchangeStudioHandoff(ticket: string): Promise<{
   // proof of current authorization. Dashboard remains the source of truth.
   try {
     const metadata = validateConnectionTarget(claims.connectionUri);
-    if (metadata.database !== claims.databaseName) {
+    if (metadata.database && metadata.database !== claims.databaseName) {
       throw new Error("Database scope did not match the handoff.");
     }
   } catch {
