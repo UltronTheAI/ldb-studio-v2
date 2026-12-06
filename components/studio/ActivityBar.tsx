@@ -35,6 +35,7 @@ export function ActivityBar() {
     activeTab,
     isLocalMode,
     canUseClusterAdministration,
+    canUseDatabaseAdministration,
   } = useWorkspace();
 
   const activities = React.useMemo(() => {
@@ -42,7 +43,7 @@ export function ActivityBar() {
       { id: "explorer", label: "Database Explorer", icon: DatabaseIcon },
       { id: "query", label: "Query Workbench", icon: TerminalIcon },
       { id: "history", label: "Execution History", icon: HistoryIcon },
-      ...(canUseClusterAdministration
+      ...(canUseDatabaseAdministration
         ? [
             { id: "admin" as const, label: "Governance & RBAC", icon: ShieldIcon },
             { id: "cluster" as const, label: "Cluster Topology", icon: NetworkIcon },
@@ -57,7 +58,7 @@ export function ActivityBar() {
       });
     }
     return list;
-  }, [canUseClusterAdministration, isLocalMode]);
+  }, [canUseDatabaseAdministration, isLocalMode]);
 
   const handleActivityClick = (item: ActivityItem) => {
     if (item.disabled) return;
@@ -132,11 +133,10 @@ export function ActivityBar() {
       <div className="flex flex-col items-center gap-1 w-full">
         <button
           type="button"
-          onClick={() => {
-            openAdminTab("settings");
-          }}
+          onClick={() => canUseDatabaseAdministration && openAdminTab("settings")}
+          disabled={!canUseDatabaseAdministration}
           title="Studio Settings"
-          className={`w-10 h-10 rounded-[6px] flex items-center justify-center transition cursor-pointer ${
+          className={`w-10 h-10 rounded-[6px] flex items-center justify-center transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
             activeTab?.type === "admin" && activeTab?.adminState?.subSection === "settings"
               ? "text-[var(--ink)] bg-[var(--surface-strong)] shadow-xs"
               : "hover:text-[var(--ink)] hover:bg-[var(--surface-strong)]"

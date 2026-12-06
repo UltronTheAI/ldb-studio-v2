@@ -56,6 +56,35 @@ export interface StudioPrincipalPermissions {
   readonly verified: boolean;
 }
 
+function isPermissionGrant(value: unknown): value is PermissionGrant {
+  if (!value || typeof value !== "object") return false;
+  const grant = value as { permission?: unknown; scope?: unknown };
+  if (typeof grant.permission !== "string" || !grant.scope || typeof grant.scope !== "object") return false;
+  const scope = grant.scope as { kind?: unknown; database?: unknown; collection?: unknown };
+  return scope.kind === "cluster" ||
+    (scope.kind === "database" && typeof scope.database === "string") ||
+    (scope.kind === "collection" && typeof scope.database === "string" && typeof scope.collection === "string");
+}
+
+function advertisedPermissionGrants(principal: Principal): readonly PermissionGrant[] | undefined {
+  const value = principal as Principal & Record<string, unknown>;
+  const candidates = [
+    value.grants,
+    value.permissions,
+    value.effective_permissions,
+    value.effectivePermissionGrants,
+    value.permission_grants,
+    value.permissionGrants,
+    value.authorization && typeof value.authorization === "object"
+      ? (value.authorization as Record<string, unknown>).grants
+      : undefined,
+  ];
+  for (const candidate of candidates) {
+    if (Array.isArray(candidate) && candidate.every(isPermissionGrant)) return candidate;
+  }
+  return undefined;
+}
+
 /**
  * Resolve permissions from server-issued principal/role metadata. A username
  * is intentionally never used as an authorization signal.
@@ -65,15 +94,7 @@ export async function getStudioPrincipalPermissions(
   principal: Principal,
 ): Promise<StudioPrincipalPermissions> {
   const roleIdentifiers = [...principal.roles];
-  const principalWithPermissions = principal as Principal & {
-    readonly grants?: readonly PermissionGrant[];
-    readonly permissions?: readonly PermissionGrant[];
-    readonly effective_permissions?: readonly PermissionGrant[];
-  };
-  const advertisedGrants =
-    principalWithPermissions.grants ??
-    principalWithPermissions.permissions ??
-    principalWithPermissions.effective_permissions;
+  const advertisedGrants = advertisedPermissionGrants(principal);
 
   if (Array.isArray(advertisedGrants)) {
     return {

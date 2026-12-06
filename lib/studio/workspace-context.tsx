@@ -63,6 +63,7 @@ export interface WorkspaceContextValue {
   databaseDropAllowed: boolean;
   capabilities: InitialStudioContext["capabilities"];
   canUseClusterAdministration: boolean;
+  canUseDatabaseAdministration: boolean;
   dataClient: StudioDataClient;
 
   // Actions
@@ -242,6 +243,12 @@ export function WorkspaceProvider({
   const [capabilities, setCapabilities] = useState(initialContext.capabilities);
   const canUseClusterAdministration =
     databaseScope === "cluster" && databaseDiscoveryVerified && clusterAdministrationVerified;
+  const canUseDatabaseAdministration =
+    canUseClusterAdministration ||
+    capabilities.userList ||
+    capabilities.userManagement ||
+    capabilities.settingsRead ||
+    capabilities.settingsWrite;
   const [refreshTrigger, setRefreshTrigger] = useState<number>(0);
   const dataClientRef = useRef<StudioDataClient | null>(null);
   if (!dataClientRef.current) {
@@ -264,7 +271,7 @@ export function WorkspaceProvider({
       const authorizedDatabases = new Set(initialContext.databases);
       const allowedSavedTabs = saved.filter((tab) => {
         if (tab.type === "cluster" && !canUseClusterAdministration) return false;
-        if (tab.type === "admin" && !canUseClusterAdministration && tab.adminState?.subSection !== "settings") {
+        if (tab.type === "admin" && !canUseDatabaseAdministration) {
           return false;
         }
         const database = tabDatabase(tab);
@@ -284,7 +291,7 @@ export function WorkspaceProvider({
 
       if (meta.activeActivity && (meta.activeActivity as string) !== "settings") {
         if (
-          !canUseClusterAdministration &&
+          !canUseDatabaseAdministration &&
           (meta.activeActivity === "admin" || meta.activeActivity === "cluster")
         ) {
           setActiveActivity("explorer");
@@ -318,7 +325,7 @@ export function WorkspaceProvider({
     return () => {
       ignore = true;
     };
-  }, [canUseClusterAdministration, initialContext.databases, isLocalMode, storageScope]);
+  }, [canUseClusterAdministration, canUseDatabaseAdministration, initialContext.databases, isLocalMode, storageScope]);
 
   // Save tabs on change (only after client restoration to avoid wiping localStorage with initial default)
   useEffect(() => {
@@ -565,9 +572,9 @@ export function WorkspaceProvider({
       subSection: "users" | "roles" | "backups" | "settings",
       settingsPane?: "general" | "cors" | "performance" | "limits" | "backups",
     ) => {
-      if (subSection !== "settings" && !canUseClusterAdministration) {
+      if (!canUseDatabaseAdministration) {
         setStatusMessage({
-          text: "Governance administration is unavailable until cluster-level access is verified.",
+          text: "Governance administration is unavailable for this authenticated principal.",
           tone: "error",
         });
         return;
@@ -604,7 +611,7 @@ export function WorkspaceProvider({
       setTabs((prev) => [...prev, newTab]);
       setActiveTabId(tabId);
     },
-    [canUseClusterAdministration, setStatusMessage, tabs, updateTabState],
+    [canUseDatabaseAdministration, setStatusMessage, tabs, updateTabState],
   );
 
   const closeTab = useCallback(
@@ -732,7 +739,11 @@ export function WorkspaceProvider({
             if (
               !refreshedCanUseClusterAdministration &&
               (tab.type === "cluster" ||
-                (tab.type === "admin" && tab.adminState?.subSection !== "settings"))
+                (tab.type === "admin" && !(refreshedCanUseClusterAdministration ||
+                  res.data!.capabilities.userList ||
+                  res.data!.capabilities.userManagement ||
+                  res.data!.capabilities.settingsRead ||
+                  res.data!.capabilities.settingsWrite)))
             ) {
               return false;
             }
@@ -787,6 +798,14 @@ export function WorkspaceProvider({
       if (res.ok && res.data) {
         setDatabases((prev) => (prev.includes(database) ? prev : [...prev, database]));
         setCollectionsMap((prev) => ({ ...prev, [database]: res.data?.collections ?? [] }));
+        setDatabaseScope(res.data.databaseScope);
+        setCapabilities(res.data.capabilities);
+        setDatabaseCapabilityVerified(res.data.capabilities.permissionsVerified);
+        setDatabaseManagementAllowed(
+          res.data.capabilities.databaseCreate && res.data.capabilities.databaseDrop,
+        );
+        setDatabaseCreateAllowed(res.data.capabilities.databaseCreate);
+        setDatabaseDropAllowed(res.data.capabilities.databaseDrop);
         return true;
       } else if (!res.ok) {
         setStatusMessage({ text: res.error || `Failed to load collections for ${database}`, tone: "error" });
@@ -929,6 +948,7 @@ export function WorkspaceProvider({
         databaseDropAllowed,
         capabilities,
         canUseClusterAdministration,
+        canUseDatabaseAdministration,
         dataClient,
         openCollectionTab,
         openQueryTab,

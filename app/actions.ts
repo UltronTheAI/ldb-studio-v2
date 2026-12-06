@@ -969,18 +969,29 @@ export async function listDatabasesAction(): Promise<
 
 export async function listDatabaseCollectionsAction(params: {
   database: string;
-}): Promise<ActionResult<{ database: string; collections: string[] }>> {
+}): Promise<ActionResult<{
+  database: string;
+  collections: string[];
+  databaseScope: Awaited<ReturnType<typeof resolveDatabaseContext>>["databaseScope"];
+  capabilities: Awaited<ReturnType<typeof resolveDatabaseContext>>["capabilities"];
+}>> {
   const start = Date.now();
   try {
     return await runWithSession(async (connectionUri, sessionId) => {
       return await withLioranClient(connectionUri, async (client) => {
+        const resolution = await resolveDatabaseContext(client, params.database);
         const collections = await executeWithRetry(
           "ListCollections",
           () => client.db(params.database).listCollections(),
         );
         return {
           ok: true,
-          data: { database: params.database, collections: [...collections] },
+          data: {
+            database: params.database,
+            collections: [...collections],
+            databaseScope: resolution.databaseScope,
+            capabilities: resolution.capabilities,
+          },
           durationMs: Date.now() - start,
         };
       }, sessionId);

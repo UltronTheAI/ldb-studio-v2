@@ -142,7 +142,7 @@ export function TopAppBar() {
                     {initialContext.principal.username}
                   </div>
                   <div className="text-[10px] text-[var(--muted)] font-mono">
-                    Roles: {initialContext.principal.roles.join(", ") || "admin"}
+            Roles: {initialContext.principal.roles.join(", ") || "authenticated principal"}
                   </div>
                 </div>
 

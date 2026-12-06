@@ -34,6 +34,10 @@ export interface StudioCapabilities {
   readonly indexCreate: boolean;
   readonly indexDrop: boolean;
   readonly queryExecute: boolean;
+  readonly userList: boolean;
+  readonly userManagement: boolean;
+  readonly settingsRead: boolean;
+  readonly settingsWrite: boolean;
   readonly clusterAdministration: boolean;
   readonly effectivePermissionGrants: readonly PermissionGrant[];
   readonly permissionsVerified: boolean;
@@ -101,6 +105,52 @@ function hasAnyPermission(
   permission: PermissionName,
 ): boolean {
   return grants.some((grant) => grant.permission === permission);
+}
+
+function isPermissionName(value: unknown): value is PermissionName {
+  return typeof value === "string" && [
+    "DatabaseList", "DatabaseCreate", "DatabaseDrop", "CollectionList", "CollectionCreate",
+    "CollectionDrop", "DocumentRead", "DocumentInsert", "DocumentUpdate", "DocumentDelete",
+    "IndexList", "IndexCreate", "IndexDrop", "QueryExecute", "QueryExplain", "TransactionExecute",
+    "BackupList", "BackupCreate", "BackupDelete", "BackupRestore", "UserList", "UserCreate",
+    "UserUpdate", "UserDelete", "UserRotateCredentials", "SettingsRead", "SettingsWrite",
+    "ClusterRead", "ClusterManage", "MetricsRead", "AuditRead", "SessionList", "SessionRevoke",
+    "SystemNamespaceAccess",
+  ].includes(value);
+}
+
+function normalizePermissionGrants(value: unknown): readonly PermissionGrant[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const grants = value.filter((grant): grant is PermissionGrant => {
+    if (!grant || typeof grant !== "object") return false;
+    const candidate = grant as { permission?: unknown; scope?: unknown };
+    if (!isPermissionName(candidate.permission) || !candidate.scope || typeof candidate.scope !== "object") return false;
+    const scope = candidate.scope as { kind?: unknown; database?: unknown; collection?: unknown };
+    if (scope.kind === "cluster") return true;
+    if (scope.kind === "database") return typeof scope.database === "string" && scope.database.length > 0;
+    return scope.kind === "collection" && typeof scope.database === "string" && typeof scope.collection === "string";
+  });
+  return grants.length === value.length ? grants : undefined;
+}
+
+function advertisedPermissionGrants(principal: Principal): readonly PermissionGrant[] | undefined {
+  const value = principal as Principal & Record<string, unknown>;
+  const candidates = [
+    value.grants,
+    value.permissions,
+    value.effective_permissions,
+    value.effectivePermissionGrants,
+    value.permission_grants,
+    value.permissionGrants,
+    value.authorization && typeof value.authorization === "object"
+      ? (value.authorization as Record<string, unknown>).grants
+      : undefined,
+  ];
+  for (const candidate of candidates) {
+    const grants = normalizePermissionGrants(candidate);
+    if (grants) return grants;
+  }
+  return undefined;
 }
 
 function diagnosticErrorCode(error: unknown): string | number | null {
@@ -181,6 +231,10 @@ function buildCapabilities(
     indexCreate: capability("IndexCreate"),
     indexDrop: capability("IndexDrop"),
     queryExecute: capability("QueryExecute"),
+    userList: capability("UserList"),
+    userManagement: (["UserCreate", "UserUpdate", "UserDelete"] as PermissionName[]).some(capability),
+    settingsRead: capability("SettingsRead"),
+    settingsWrite: capability("SettingsWrite"),
     clusterAdministration: isFreeSharedHosting ? false : clusterAdministration,
     effectivePermissionGrants: [...grants],
     permissionsVerified,
@@ -203,15 +257,7 @@ async function getEffectivePermissionGrants(
   client: LioranDBClient,
   principal: Principal,
 ): Promise<{ grants: readonly PermissionGrant[]; verified: boolean }> {
-  const principalWithPermissions = principal as Principal & {
-    readonly grants?: readonly PermissionGrant[];
-    readonly permissions?: readonly PermissionGrant[];
-    readonly effective_permissions?: readonly PermissionGrant[];
-  };
-  const advertisedGrants =
-    principalWithPermissions.grants ??
-    principalWithPermissions.permissions ??
-    principalWithPermissions.effective_permissions;
+  const advertisedGrants = advertisedPermissionGrants(principal);
   if (Array.isArray(advertisedGrants)) {
     return { grants: advertisedGrants, verified: true };
   }
@@ -361,7 +407,9 @@ export async function resolveDatabaseContext(
 
   // A cluster administrator gets the complete authorized list even when the
   // URI contains a database path. The path only chooses the initial database.
-  const canDiscoverCluster = baseCapabilities.databaseList && permissionState.verified;
+  // Database-scoped DatabaseList must never be widened into ListDatabases.
+  const canDiscoverCluster =
+    hasClusterPermission(permissionState.grants, "DatabaseList") && permissionState.verified;
   if (canDiscoverCluster) {
     listDatabasesAttempted = true;
     try {

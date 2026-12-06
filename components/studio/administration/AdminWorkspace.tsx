@@ -33,7 +33,9 @@ interface AdminWorkspaceProps {
 }
 
 export function AdminWorkspace({ tab }: AdminWorkspaceProps) {
-  const { updateTabState, isLocalMode, dataClient } = useWorkspace();
+  const { updateTabState, isLocalMode, dataClient, capabilities } = useWorkspace();
+  const canManageUsers = capabilities.userManagement;
+  const canManageSettings = capabilities.settingsWrite;
   const subSection = tab.adminState?.subSection || "users";
   const [settingsPane, setSettingsPane] = useState<
     "general" | "cors" | "performance" | "limits" | "backups"
@@ -145,14 +147,15 @@ export function AdminWorkspace({ tab }: AdminWorkspaceProps) {
         <div className="flex items-center gap-2 shrink-0">
           {subSection === "users" && (
             <div className="flex items-center gap-2">
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-[4px] bg-[var(--surface-strong)] text-[var(--muted)] border border-[var(--hairline)]">
-                View Only
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-[4px] bg-[var(--surface-strong)] text-[var(--muted)] border border-[var(--hairline)]">
+                {canManageUsers ? "Manage" : "View Only"}
               </span>
               <button
                 type="button"
-                disabled
-                title="User creation is disabled. Governance is currently view-only."
-                className="h-7 px-2.5 sm:px-3 text-xs font-semibold flex items-center gap-1 rounded-[6px] border border-[var(--hairline-strong)] bg-[var(--surface-strong)] text-[var(--muted)] opacity-50 cursor-not-allowed"
+                disabled={!canManageUsers}
+                onClick={() => canManageUsers && setShowCreateUserModal(true)}
+                title={canManageUsers ? "Create user in the authorized database scope" : "User creation is not permitted for this principal."}
+                className="h-7 px-2.5 sm:px-3 text-xs font-semibold flex items-center gap-1 rounded-[6px] border border-[var(--hairline-strong)] bg-[var(--surface-strong)] text-[var(--muted)] enabled:hover:bg-[var(--surface-strong)] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
               >
                 <PlusIcon size={12} />
                 <span>Create User</span>
@@ -162,14 +165,15 @@ export function AdminWorkspace({ tab }: AdminWorkspaceProps) {
 
           {subSection === "roles" && (
             <div className="flex items-center gap-2">
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-[4px] bg-[var(--surface-strong)] text-[var(--muted)] border border-[var(--hairline)]">
-                View Only
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-[4px] bg-[var(--surface-strong)] text-[var(--muted)] border border-[var(--hairline)]">
+                {canManageUsers ? "Manage" : "View Only"}
               </span>
               <button
                 type="button"
-                disabled
-                title="Role creation is disabled. Governance is currently view-only."
-                className="h-7 px-2.5 sm:px-3 text-xs font-semibold flex items-center gap-1 rounded-[6px] border border-[var(--hairline-strong)] bg-[var(--surface-strong)] text-[var(--muted)] opacity-50 cursor-not-allowed"
+                disabled={!canManageUsers}
+                onClick={() => canManageUsers && setShowCreateRoleModal(true)}
+                title={canManageUsers ? "Create a role in the authorized database scope" : "Role creation is not permitted for this principal."}
+                className="h-7 px-2.5 sm:px-3 text-xs font-semibold flex items-center gap-1 rounded-[6px] border border-[var(--hairline-strong)] bg-[var(--surface-strong)] text-[var(--muted)] enabled:hover:bg-[var(--surface-strong)] disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
               >
                 <PlusIcon size={12} />
                 <span>Create Role</span>
@@ -712,7 +716,7 @@ export function AdminWorkspace({ tab }: AdminWorkspaceProps) {
                       />
                     </div>
                   </div>
-                  <button type="submit" className="btn-primary h-8 px-4 text-xs font-semibold">
+                  <button type="submit" disabled={!canManageSettings} className="btn-primary h-8 px-4 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed">
                     Save General Settings
                   </button>
                 </form>
@@ -734,7 +738,7 @@ export function AdminWorkspace({ tab }: AdminWorkspaceProps) {
                       />
                     </div>
                   </div>
-                  <button type="submit" className="btn-primary h-8 px-4 text-xs font-semibold">
+                  <button type="submit" disabled={!canManageSettings} className="btn-primary h-8 px-4 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed">
                     Save CORS Rules
                   </button>
                 </form>
