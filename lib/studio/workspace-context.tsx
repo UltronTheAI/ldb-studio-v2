@@ -29,6 +29,7 @@ import {
   saveQueryHistoryItem,
   saveTabsToStorage,
   saveWorkspaceMetadata,
+  createWorkspaceStorageScope,
   type WorkspaceStorageScope,
 } from "./workspace-storage";
 import { StudioDataClient } from "./data-client";
@@ -167,13 +168,14 @@ export function WorkspaceProvider({
       (typeof process !== "undefined" &&
         (process.env.NEXT_PUBLIC_LOCAL === "true" || process.env.NEXT_PUBLIC_LOCAL === "1")),
   );
-  const storageScope: WorkspaceStorageScope = [
-    initialContext.principal.user_id,
-    initialContext.host,
-    initialContext.port,
-    initialContext.scopedDatabase ?? "*",
-    initialContext.principal.permissions_version,
-  ].join("|");
+  const storageScope: WorkspaceStorageScope = createWorkspaceStorageScope({
+    principalId: initialContext.principal.user_id,
+    username: initialContext.principal.username,
+    host: initialContext.host,
+    port: initialContext.port,
+    protocol: initialContext.protocol,
+    tls: initialContext.tls,
+  });
 
   // Deterministic initial state to match SSR exactly and eliminate hydration mismatches
   const [tabs, setTabs] = useState<StudioTab[]>(() => getDefaultTabs(initialContext));
@@ -316,7 +318,11 @@ export function WorkspaceProvider({
       }
 
       setHistory(loadQueryHistory(storageScope).filter((item) => authorizedDatabases.has(item.database)));
-      setSavedDrafts(loadSavedQueryDrafts(storageScope).filter((draft) => authorizedDatabases.has(draft.database)));
+      // Drafts are scoped to this authenticated connection, not to the
+      // currently selected database. This keeps them available when database
+      // discovery is unavailable or the user reconnects with another target.
+      // The server still authorizes the database when a draft is opened/run.
+      setSavedDrafts(loadSavedQueryDrafts(storageScope));
 
       isRestoredRef.current = true;
       setIsRestored(true);

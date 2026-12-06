@@ -12,6 +12,29 @@ const DRAFTS_STORAGE_KEY = "liorandb_studio_saved_drafts_v1";
 
 export type WorkspaceStorageScope = string;
 
+/**
+ * Stable per-connection scope for non-secret workspace state. Do not include
+ * the selected database or permissions version: both can legitimately change
+ * during a reconnect while saved query drafts should remain available.
+ */
+export function createWorkspaceStorageScope(input: {
+  readonly principalId: string;
+  readonly username: string;
+  readonly host: string;
+  readonly port: number | string;
+  readonly protocol: string;
+  readonly tls: boolean;
+}): WorkspaceStorageScope {
+  return [
+    input.principalId,
+    input.username,
+    input.host,
+    input.port,
+    input.protocol,
+    input.tls ? "tls" : "plain",
+  ].join("|");
+}
+
 function scopedStorageKey(baseKey: string, scope?: WorkspaceStorageScope): string {
   return scope ? `${baseKey}:${encodeURIComponent(scope)}` : baseKey;
 }

@@ -13,6 +13,7 @@ import {
   clearQueryHistory,
   saveWorkspaceMetadata,
   loadWorkspaceMetadata,
+  createWorkspaceStorageScope,
 } from "../lib/studio/workspace-storage";
 
 describe("LioranDB Studio IDE Workspace & State Management", () => {
@@ -232,6 +233,47 @@ describe("LioranDB Studio IDE Workspace & State Management", () => {
   });
 
   describe("Saved Query Drafts Management", () => {
+    it("restores exact query drafts after reconnecting to the same connection", () => {
+      mockLocalStorage.clear();
+      const connectionScope = createWorkspaceStorageScope({
+        principalId: "user-1",
+        username: "admin",
+        host: "cx01.db.liorandb.com",
+        port: 443,
+        protocol: "liorandb",
+        tls: true,
+      });
+      const reconnectScope = createWorkspaceStorageScope({
+        principalId: "user-1",
+        username: "admin",
+        host: "cx01.db.liorandb.com",
+        port: 443,
+        protocol: "liorandb",
+        tls: true,
+      });
+      const otherConnectionScope = createWorkspaceStorageScope({
+        principalId: "user-1",
+        username: "admin",
+        host: "cx02.db.liorandb.com",
+        port: 443,
+        protocol: "liorandb",
+        tls: true,
+      });
+      const draft: SavedQueryDraft = {
+        id: "draft-exact",
+        name: "Revenue filter",
+        database: "billing",
+        collection: "invoices",
+        type: "find",
+        content: '{"status":"paid","total":{"$gte":100}}',
+        updatedAt: 123,
+      };
+
+      saveQueryDraftToStorage(draft, connectionScope);
+      assert.deepEqual(loadSavedQueryDrafts(reconnectScope), [draft]);
+      assert.deepEqual(loadSavedQueryDrafts(otherConnectionScope), []);
+    });
+
     it("saves, retrieves, updates, and deletes drafts", () => {
       mockLocalStorage.clear();
 

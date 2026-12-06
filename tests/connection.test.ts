@@ -19,6 +19,7 @@ import {
   isLocalAllowedByEnv,
   isLocalModeActive,
 } from "../lib/liorandb/connection";
+import { sanitizeSavedConnectionUri } from "../lib/studio/connection-profile";
 
 import {
   LocalTargetNotReachableError,
@@ -238,6 +239,19 @@ describe("LioranDB Studio Connection Architecture & Target Classification", () =
       assert.equal(metadata.database, null);
       assert.equal(metadata.host, "cx02.db.liorandb.com");
       assert.equal(metadata.port, 443);
+    });
+
+    it("saves a passwordless profile without losing endpoint or TLS details", () => {
+      const uri = "liorandb://admin:%25%24%5E%3D@cx02.db.liorandb.com:443/?transport=grpc";
+      const saved = sanitizeSavedConnectionUri(uri);
+      const parsed = new URL(saved);
+
+      assert.equal(parsed.username, "admin");
+      assert.equal(parsed.password, "");
+      assert.equal(parsed.hostname, "cx02.db.liorandb.com");
+      assert.equal(parsed.port, "443");
+      assert.equal(parsed.searchParams.get("transport"), "grpc");
+      assert.ok(!saved.includes("%25%24%5E%3D"));
     });
 
     it("handles IPv6 URI format", () => {

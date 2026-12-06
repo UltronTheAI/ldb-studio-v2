@@ -18,6 +18,7 @@ import {
 import { autoConnectAction } from "./actions";
 import { clearWorkspaceState } from "@/lib/studio/workspace-storage";
 import { decodeConnectionParam, normalizeConnectionUriSyntax } from "@/lib/studio/url-utils";
+import { sanitizeSavedConnectionUri } from "@/lib/studio/connection-profile";
 
 export { decodeConnectionParam };
 
@@ -58,24 +59,8 @@ const LEGACY_STORAGE_KEYS = [
 ];
 
 function sanitizeConnectionUriForStorage(uri: string): string {
-  const syntaxUri = (() => {
-    try {
-      return normalizeConnectionUriSyntax(uri);
-    } catch {
-      return uri;
-    }
-  })();
-  const legacyMatch = syntaxUri.match(
-    /^(liorandb(?:\+https?)?:\/\/)([^@/?#]+)@([^:/?#]+):([^:/?#]+):(\d+)(.*)$/i,
-  );
-  const normalizedUri = legacyMatch
-    ? `${legacyMatch[1]}${legacyMatch[2]}:${legacyMatch[3]}@${legacyMatch[4]}:${legacyMatch[5]}${legacyMatch[6]}`
-    : syntaxUri;
-
   try {
-    const parsed = new URL(normalizedUri);
-    parsed.password = "";
-    return parsed.toString();
+    return sanitizeSavedConnectionUri(uri);
   } catch {
     return uri.replace(/(\/\/[^:@/?#]+):[^@/?#]+@/, "$1@");
   }
@@ -111,7 +96,17 @@ function getConnectionsSnapshot(): string {
       return JSON.stringify(INITIAL_DEFAULT_CONNECTIONS);
     }
   }
-  return raw;
+  // Sanitize legacy profiles before returning the snapshot so plaintext
+  // credentials are not left in browser storage even for the first render.
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return JSON.stringify(INITIAL_DEFAULT_CONNECTIONS);
+    const sanitized = JSON.stringify(sanitizeConnectionsForStorage(parsed as SavedConnection[]));
+    if (sanitized !== raw) window.localStorage.setItem(STORAGE_KEY, sanitized);
+    return sanitized;
+  } catch {
+    return JSON.stringify(INITIAL_DEFAULT_CONNECTIONS);
+  }
 }
 
 function getServerConnectionsSnapshot(): string {
