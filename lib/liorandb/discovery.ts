@@ -1,6 +1,7 @@
 import {
   AuthorizationError,
   LioranDBClient,
+  NotFoundError,
   type PermissionGrant,
   type PermissionName,
   type Principal,
@@ -109,6 +110,12 @@ function diagnosticErrorCode(error: unknown): string | number | null {
   if (typeof value.grpcStatusName === "string") return value.grpcStatusName;
   if (typeof value.code === "string") return value.code;
   return null;
+}
+
+function isUnsupportedMyDatabasesError(error: unknown): boolean {
+  if (!(error instanceof NotFoundError)) return false;
+  const operation = (error as { operation?: unknown }).operation;
+  return operation === "ListMyDatabases";
 }
 
 function emitDatabaseDiscoveryDiagnostics(input: {
@@ -408,8 +415,18 @@ export async function resolveDatabaseContext(
   }
 
   // Some ordinary users cannot call ListDatabases but can call the server's
-  // authorized-database listing. An empty response is valid and remains empty.
-  const databases = await client.listMyDatabases();
+  // authorized-database listing. Older/incompatible servers may instead
+  // return NOT_FOUND for ListMyDatabases (gRPC status 5). That response means
+  // discovery is unavailable, not that an arbitrary database is authorized.
+  listDatabasesAttempted = true;
+  let databases: readonly string[] = [];
+  try {
+    databases = await client.listMyDatabases();
+    listDatabasesSucceeded = true;
+  } catch (error) {
+    listDatabasesErrorCode = diagnosticErrorCode(error);
+    if (!isUnsupportedMyDatabasesError(error)) throw error;
+  }
   const capabilities = buildCapabilities(
     permissionState.grants,
     permissionState.verified,
@@ -421,7 +438,7 @@ export async function resolveDatabaseContext(
     databaseScope: databases.length > 0 ? "explicit" : "unselected",
     isFreeSharedHosting: false,
     databaseCapabilityVerified: permissionState.verified,
-    databaseDiscoveryVerified: true,
+    databaseDiscoveryVerified: listDatabasesSucceeded,
     capabilities,
     requestedDatabase,
     diagnostics: discoveryDiagnostics(),
