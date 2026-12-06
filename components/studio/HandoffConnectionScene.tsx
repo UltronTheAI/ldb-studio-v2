@@ -39,11 +39,12 @@ export function HandoffConnectionScene() {
 
     const windowWithHandoff = window as typeof window & { __liorandb_handoff?: string };
     const url = new URL(window.location.href);
-    const token = windowWithHandoff.__liorandb_handoff || url.searchParams.get("handoff")?.trim() || "";
+    const fragmentToken = url.hash.startsWith("#handoff=") ? url.hash.slice("#handoff=".length) : "";
+    const token = windowWithHandoff.__liorandb_handoff || fragmentToken.trim();
     delete windowWithHandoff.__liorandb_handoff;
-    if (url.searchParams.has("handoff")) {
-      url.searchParams.delete("handoff");
-      window.history.replaceState(null, "", url.pathname + (url.search ? url.search : "") + url.hash);
+    if (fragmentToken) {
+      url.hash = "";
+      window.history.replaceState(null, "", url.pathname + (url.search ? url.search : ""));
     }
 
     if (!token) {
@@ -59,7 +60,7 @@ export function HandoffConnectionScene() {
     <div className="fixed inset-0 z-50 flex flex-col overflow-y-auto bg-[var(--canvas)] text-[var(--ink)]">
       <script
         dangerouslySetInnerHTML={{
-          __html: `(function(){try{var u=new URL(window.location.href);var h=u.searchParams.get("handoff");if(h){window.__liorandb_handoff=h;u.searchParams.delete("handoff");window.history.replaceState(null,"",u.pathname+(u.search?u.search:"")+u.hash);}}catch(e){}})();`,
+          __html: `(function(){try{var u=new URL(window.location.href);var h=u.hash.indexOf("#handoff=")===0?u.hash.slice(9):"";if(h){window.__liorandb_handoff=decodeURIComponent(h);window.history.replaceState(null,"",u.pathname+(u.search?u.search:""));}}catch(e){}})();`,
         }}
       />
       <header className="sticky top-0 z-10 border-b border-[var(--hairline)] bg-[var(--canvas)]/90 backdrop-blur-md">

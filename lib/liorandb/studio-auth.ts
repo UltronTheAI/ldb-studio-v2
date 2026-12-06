@@ -15,7 +15,7 @@ import {
   type StudioErrorDescriptor,
 } from "./errors";
 import { getStudioPrincipal } from "./principal";
-import type { StudioDeploymentMode } from "./studio-handoff-jwe";
+export type StudioDeploymentMode = "dedicated" | "shared";
 import {
   createStudioSession,
   destroyStudioSession,
