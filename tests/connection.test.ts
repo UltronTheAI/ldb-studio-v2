@@ -176,6 +176,34 @@ describe("LioranDB Studio Connection Architecture & Target Classification", () =
       assert.equal(parsed.password, "p@ss#word%21");
     });
 
+    it("normalizes encoded percent, dollar, caret, and equals characters exactly once", () => {
+      const uri = "liorandb://admin:%25%5E%3D%24@cx02.db.liorandb.com:443/";
+      const { parsed } = parseAndClassifyConnection(uri);
+
+      assert.equal(parsed.username, "admin");
+      assert.equal(parsed.password, "%^=$");
+      assert.equal(parsed.host, "cx02.db.liorandb.com");
+      assert.equal(parsed.port, 443);
+      assert.equal(parsed.database, undefined);
+    });
+
+    it("preserves already encoded password text without double encoding", () => {
+      const uri = "liorandb://admin:%2525%255E%253D%2524@cx02.db.liorandb.com:443";
+      const { parsed } = parseAndClassifyConnection(uri);
+
+      assert.equal(parsed.password, "%25%5E%3D%24");
+      assert.equal(parsed.database, undefined);
+    });
+
+    it("accepts a valid base URI with no database or query parameters", () => {
+      const uri = "liorandb://admin:%25%24%5E%3D@cx02.db.liorandb.com:443/";
+      assert.doesNotThrow(() => parseAndClassifyConnection(uri));
+      const metadata = getSanitizedConnectionMetadata(uri);
+      assert.equal(metadata.database, null);
+      assert.equal(metadata.host, "cx02.db.liorandb.com");
+      assert.equal(metadata.port, 443);
+    });
+
     it("handles IPv6 URI format", () => {
       const uri = "liorandb://admin:password@[::1]:27018/mydb";
       const metadata = getSanitizedConnectionMetadata(uri);

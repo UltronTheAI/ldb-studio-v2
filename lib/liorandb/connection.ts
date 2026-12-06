@@ -70,8 +70,13 @@ export function parseStudioConnectionUri(
   // spaces and literal `+` therefore become equivalent to their encoded form,
   // while `%2524` remains `%24` and is never decoded a second time.
   const canonicalUrl = new URL(normalized);
-  if (parsed.username !== undefined) canonicalUrl.username = parsed.username;
-  if (parsed.password !== undefined) canonicalUrl.password = parsed.password;
+  // `parseConnectionString` has already performed the driver's single
+  // decode pass. URL setters do not safely escape a literal `%` when given
+  // decoded credentials, so encode exactly once before rebuilding the URI.
+  // This preserves passwords such as `%^=$`, while `%2524` remains `%24`
+  // after the driver parses the canonical URI again.
+  if (parsed.username !== undefined) canonicalUrl.username = encodeURIComponent(parsed.username);
+  if (parsed.password !== undefined) canonicalUrl.password = encodeURIComponent(parsed.password);
   const canonicalUri = normalizeAuthenticationEndpoint(canonicalUrl.toString());
   return {
     uri: canonicalUri,
