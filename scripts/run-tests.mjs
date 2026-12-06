@@ -53,13 +53,15 @@ async function runTests() {
       fileName: tsFile,
     });
 
-    const rewritten = transpiled.outputText.replace(
-      /(import\s+[\s\S]*?from\s+['"])(\.[^'"]+)(['"])/g,
-      (match, p1, p2, p3) => {
+    const rewritten = transpiled.outputText
+      .replace(/(from\s+['"])(\.[^'"]+)(['"])/g, (match, p1, p2, p3) => {
         if (p2.endsWith(".mjs") || p2.endsWith(".js") || p2.endsWith(".json")) return match;
         return `${p1}${p2}.mjs${p3}`;
-      },
-    );
+      })
+      .replace(/(import\s*\(\s*['"])(\.[^'"]+)(['"]\s*\))/g, (match, p1, p2, p3) => {
+        if (p2.endsWith(".mjs") || p2.endsWith(".js") || p2.endsWith(".json")) return match;
+        return `${p1}${p2}.mjs${p3}`;
+      });
 
     fs.writeFileSync(outPath, rewritten, "utf8");
   }

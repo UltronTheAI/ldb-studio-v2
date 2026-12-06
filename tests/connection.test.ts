@@ -157,6 +157,25 @@ describe("LioranDB Studio Connection Architecture & Target Classification", () =
       assert.equal(metadata.isLocal, false);
     });
 
+    it("accepts the canonical cloud URI with no database path or query", () => {
+      const uri = "liorandb://admin:ExamplePassword123@cx02.db.liorandb.com:443/";
+      const { parsed } = parseAndClassifyConnection(uri);
+      assert.equal(parsed.username, "admin");
+      assert.equal(parsed.password, "ExamplePassword123");
+      assert.equal(parsed.host, "cx02.db.liorandb.com");
+      assert.equal(parsed.port, 443);
+      assert.equal(parsed.database, undefined);
+      assert.equal(parsed.tls, true);
+      assert.equal(parsed.transport, "grpc");
+    });
+
+    it("decodes reserved credentials exactly once", () => {
+      const uri = "liorandb://user%40tenant:p%40ss%23word%2521@cx02.db.liorandb.com:443/";
+      const { parsed } = parseAndClassifyConnection(uri);
+      assert.equal(parsed.username, "user@tenant");
+      assert.equal(parsed.password, "p@ss#word%21");
+    });
+
     it("handles IPv6 URI format", () => {
       const uri = "liorandb://admin:password@[::1]:27018/mydb";
       const metadata = getSanitizedConnectionMetadata(uri);

@@ -39,7 +39,7 @@ export function HandoffConnectionScene() {
 
     const windowWithHandoff = window as typeof window & { __liorandb_handoff?: string };
     const url = new URL(window.location.href);
-    const fragmentToken = url.hash.startsWith("#handoff=") ? url.hash.slice("#handoff=".length) : "";
+    const fragmentToken = url.hash.startsWith("#token=") ? url.hash.slice("#token=".length) : "";
     const token = windowWithHandoff.__liorandb_handoff || fragmentToken.trim();
     delete windowWithHandoff.__liorandb_handoff;
     if (fragmentToken) {
@@ -60,7 +60,7 @@ export function HandoffConnectionScene() {
     <div className="fixed inset-0 z-50 flex flex-col overflow-y-auto bg-[var(--canvas)] text-[var(--ink)]">
       <script
         dangerouslySetInnerHTML={{
-          __html: `(function(){try{var u=new URL(window.location.href);var h=u.hash.indexOf("#handoff=")===0?u.hash.slice(9):"";if(h){window.__liorandb_handoff=decodeURIComponent(h);window.history.replaceState(null,"",u.pathname+(u.search?u.search:""));}}catch(e){}})();`,
+          __html: `(function(){try{var u=new URL(window.location.href);var h=u.hash.indexOf("#token=")===0?u.hash.slice(7):"";if(h){window.__liorandb_handoff=decodeURIComponent(h);window.history.replaceState(null,"",u.pathname+(u.search?u.search:""));}}catch(e){}})();`,
         }}
       />
       <header className="sticky top-0 z-10 border-b border-[var(--hairline)] bg-[var(--canvas)]/90 backdrop-blur-md">
