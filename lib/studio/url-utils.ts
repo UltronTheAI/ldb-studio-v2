@@ -72,14 +72,21 @@ export class ConnectionUriSyntaxError extends Error {
   }
 }
 
-function validateCredentialPercentEncoding(value: string): void {
+function encodeCredentialPreservingPercentEncoding(value: string): string {
+  let encoded = "";
   for (let index = 0; index < value.length; index += 1) {
-    if (value[index] !== "%") continue;
-    if (!/^[0-9A-Fa-f]{2}$/.test(value.slice(index + 1, index + 3))) {
-      throw new ConnectionUriSyntaxError();
+    if (value[index] === "%" && /^[0-9A-Fa-f]{2}$/.test(value.slice(index + 1, index + 3))) {
+      encoded += value.slice(index, index + 3);
+      index += 2;
+      continue;
     }
-    index += 2;
+    encoded += encodeURIComponent(value[index]);
   }
+  return encoded;
+}
+
+function isHostPort(value: string): boolean {
+  return /^(?:\[[^\]]+\]|[^:/?#]+):\d+$/.test(value);
 }
 
 /**
@@ -92,30 +99,62 @@ export function normalizeConnectionUriSyntax(raw: string): string {
   if (!schemeMatch) return trimmed;
 
   const authorityStart = schemeMatch[0].length;
-  const authorityRemainder = trimmed.slice(authorityStart);
-  const suffixStart = authorityRemainder.search(/[/?#]/);
-  const authorityEnd = suffixStart < 0 ? trimmed.length : authorityStart + suffixStart;
-  const firstAt = trimmed.indexOf("@", authorityStart);
+  const remainder = trimmed.slice(authorityStart);
+  let atIndex = -1;
+  let authorityEnd = -1;
 
-  // A reserved delimiter before the authority separator is necessarily an
-  // ambiguous plain credential. Require its URL-encoded form instead.
-  if (firstAt >= 0 && firstAt > authorityEnd) {
-    throw new ConnectionUriSyntaxError();
+  // Find a structurally valid final authority separator. This permits raw
+  // reserved characters in credentials when the endpoint after the final @
+  // is unambiguous, while still rejecting strings with no valid endpoint.
+  for (let index = remainder.lastIndexOf("@"); index >= 0; index = remainder.lastIndexOf("@", index - 1)) {
+    const candidateHostPort = remainder.slice(index + 1).split(/[/?#]/, 1)[0];
+    if (!isHostPort(candidateHostPort)) continue;
+    atIndex = authorityStart + index;
+    const suffixStart = remainder.slice(index + 1).search(/[/?#]/);
+    authorityEnd = suffixStart < 0 ? trimmed.length : atIndex + 1 + suffixStart;
+    break;
+  }
+
+  if (atIndex < 0) {
+    // Preserve the older `username@password:host:port` input accepted by the
+    // Studio connection form. Its separator is unambiguous only when the
+    // legacy authority has the expected password/host/port shape.
+    const legacySuffixStart = remainder.search(/[/?#]/);
+    const legacyAuthorityEnd =
+      legacySuffixStart < 0 ? trimmed.length : authorityStart + legacySuffixStart;
+    const legacyAuthority = trimmed.slice(authorityStart, legacyAuthorityEnd);
+    const legacyAtIndex = legacyAuthority.indexOf("@");
+    if (legacyAtIndex < 0) {
+      if (remainder.includes("@")) throw new ConnectionUriSyntaxError();
+      return trimmed;
+    }
+
+    const legacyParts = legacyAuthority.slice(legacyAtIndex + 1).split(":");
+    if (legacyParts.length !== 3 || !/^\d+$/.test(legacyParts[2])) {
+      throw new ConnectionUriSyntaxError();
+    }
+    const username = legacyAuthority.slice(0, legacyAtIndex);
+    const password = legacyParts[0];
+    const host = legacyParts[1];
+    const port = legacyParts[2];
+    if (!username || !password || !host || !port) return trimmed;
+    return `${trimmed.slice(0, authorityStart)}${encodeCredentialPreservingPercentEncoding(username)}:${encodeCredentialPreservingPercentEncoding(password)}@${host}:${port}${trimmed.slice(legacyAuthorityEnd)}`;
   }
 
   const authority = trimmed.slice(authorityStart, authorityEnd);
-  const atIndex = authority.lastIndexOf("@");
-  if (atIndex < 0) return trimmed;
-  if (atIndex !== authority.indexOf("@")) {
-    throw new ConnectionUriSyntaxError();
-  }
-
-  const userinfo = authority.slice(0, atIndex);
-  validateCredentialPercentEncoding(userinfo);
+  const localAtIndex = authority.lastIndexOf("@");
+  const userinfo = authority.slice(0, localAtIndex);
 
   // Accept the legacy username@password:host:port layout, but emit the
   // canonical username:password@host:port form without decoding credentials.
-  if (userinfo.includes(":")) return trimmed;
+  if (userinfo.includes(":")) {
+    const credentialSeparator = userinfo.indexOf(":");
+    const username = userinfo.slice(0, credentialSeparator);
+    const password = userinfo.slice(credentialSeparator + 1);
+    const hostPort = authority.slice(localAtIndex + 1);
+    return `${trimmed.slice(0, authorityStart)}${encodeCredentialPreservingPercentEncoding(username)}:${encodeCredentialPreservingPercentEncoding(password)}@${hostPort}${trimmed.slice(authorityEnd)}`;
+  }
+
   const legacyAuthority = authority.slice(atIndex + 1);
   const passwordSeparator = legacyAuthority.indexOf(":");
   const portSeparator = legacyAuthority.lastIndexOf(":");
@@ -132,5 +171,5 @@ export function normalizeConnectionUriSyntax(raw: string): string {
   const host = legacyAuthority.slice(passwordSeparator + 1, portSeparator);
   const port = legacyAuthority.slice(portSeparator + 1);
   if (!host || !/^\d+$/.test(port)) return trimmed;
-  return `${trimmed.slice(0, authorityStart)}${username}:${password}@${host}:${port}${trimmed.slice(authorityEnd)}`;
+  return `${trimmed.slice(0, authorityStart)}${encodeCredentialPreservingPercentEncoding(username)}:${encodeCredentialPreservingPercentEncoding(password)}@${host}:${port}${trimmed.slice(authorityEnd)}`;
 }

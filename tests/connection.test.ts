@@ -26,6 +26,7 @@ import {
   mapStudioError,
   redactMessage,
 } from "../lib/liorandb/errors";
+import { normalizeConnectionUriSyntax } from "../lib/studio/url-utils";
 
 describe("LioranDB Studio Connection Architecture & Target Classification", () => {
   describe("Local environment mode", () => {
@@ -193,6 +194,41 @@ describe("LioranDB Studio Connection Architecture & Target Classification", () =
 
       assert.equal(parsed.password, "%25%5E%3D%24");
       assert.equal(parsed.database, undefined);
+    });
+
+    it("encodes plain-text special characters before the driver parses them", () => {
+      const plainPassword = "p%^=$@#";
+      const uri = `liorandb://admin:${plainPassword}@cx02.db.liorandb.com:443/`;
+      const normalized = normalizeConnectionUriSyntax(uri);
+      const { parsed } = parseAndClassifyConnection(uri);
+
+      assert.equal(normalized, "liorandb://admin:p%25%5E%3D%24%40%23@cx02.db.liorandb.com:443/");
+      assert.equal(parsed.password, plainPassword);
+    });
+
+    it("preserves mixed plain and encoded password characters", () => {
+      const uri = "liorandb://admin:p%40ss%^=%2524@cx02.db.liorandb.com:443/";
+      const normalized = normalizeConnectionUriSyntax(uri);
+      const { parsed } = parseAndClassifyConnection(uri);
+
+      assert.equal(normalized, "liorandb://admin:p%40ss%25%5E%3D%2524@cx02.db.liorandb.com:443/");
+      assert.equal(parsed.password, "p@ss%^=%24");
+    });
+
+    it("treats malformed percent sequences as literal percent characters", () => {
+      const uri = "liorandb://admin:p%2Gss%password@cx02.db.liorandb.com:443/";
+      const normalized = normalizeConnectionUriSyntax(uri);
+      const { parsed } = parseAndClassifyConnection(uri);
+
+      assert.equal(normalized, "liorandb://admin:p%252Gss%25password@cx02.db.liorandb.com:443/");
+      assert.equal(parsed.password, "p%2Gss%password");
+    });
+
+    it("rejects a URI whose authority cannot identify a valid endpoint", () => {
+      assert.throws(
+        () => normalizeConnectionUriSyntax("liorandb://admin:p#ss@not-an-endpoint/"),
+        /ambiguous or malformed credential/,
+      );
     });
 
     it("accepts a valid base URI with no database or query parameters", () => {
